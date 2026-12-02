@@ -1,0 +1,138 @@
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtGui import QKeySequence
+from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QKeySequenceEdit, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from .. import __version__
+from ..core.hotkeys import ACTIONS
+from .theme import OK, WARN
+from .widgets import Card, label, row, spin
+
+
+class HotkeyEdit(QKeySequenceEdit):
+    """Single-key shortcut editor that pauses global shortcuts while focused."""
+
+    committed = pyqtSignal(int)
+
+    def __init__(self, on_focus=None, parent=None):
+        super().__init__(parent)
+        self.setMaximumSequenceLength(1)
+        self.setClearButtonEnabled(True)
+        self._on_focus = on_focus
+        self.editingFinished.connect(self._commit)
+        self.setFixedWidth(150)
+
+    def _commit(self):
+        seq = self.keySequence()
+        self.committed.emit(seq[0].toCombined() if seq.count() else 0)
+
+    def focusInEvent(self, event):  # noqa: N802
+        if self._on_focus:
+            self._on_focus(True)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):  # noqa: N802
+        if self._on_focus:
+            self._on_focus(False)
+        super().focusOutEvent(event)
+
+
+class StatusRow(QWidget):
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        self.dot = QLabel("●")
+        self.dot.setFixedWidth(14)
+        lay.addWidget(self.dot)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        self.title = QLabel(title)
+        self.detail = label("", "caption")
+        self.detail.setWordWrap(True)
+        text.addWidget(self.title)
+        text.addWidget(self.detail)
+        lay.addLayout(text, 1)
+        self.action = QPushButton()
+        self.action.hide()
+        lay.addWidget(self.action)
+
+    def set_state(self, ok: bool, detail: str) -> None:
+        self.dot.setStyleSheet(f"color: {OK if ok else WARN};")
+        self.detail.setText(detail)
+
+
+class SettingsPage(QWidget):
+    behaviour_changed = pyqtSignal()
+    hotkey_changed = pyqtSignal(str, int)
+    grant_requested = pyqtSignal()
+
+    def __init__(self, block_shortcuts=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("page")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        card = Card("Hotkeys")
+        card.body.addWidget(label("Work everywhere, even in games. Also listed in System Settings → Shortcuts.", "hint"))
+        self.hotkeys: dict[str, HotkeyEdit] = {}
+        for name, (title, _) in ACTIONS.items():
+            edit = HotkeyEdit(block_shortcuts)
+            edit.committed.connect(lambda key, n=name: self.hotkey_changed.emit(n, key))
+            self.hotkeys[name] = edit
+            card.body.addLayout(row(title.replace(" / ", "/"), edit, caption_width=190))
+        lay.addWidget(card)
+
+        card = Card("Behaviour")
+        self.start_delay = spin(0, 60, suffix=" s", width=90)
+        self.start_delay.setToolTip("Countdown when you start with the on-screen button, so you can move the cursor first. Hotkeys start immediately.")
+        card.body.addLayout(row("Start countdown", self.start_delay, caption_width=190))
+        self.hold = spin(1, 1000, suffix=" ms", width=90)
+        self.hold.setToolTip("How long each click or key press is held down. Raise it if a game misses clicks.")
+        card.body.addLayout(row("Click hold time", self.hold, caption_width=190))
+        self.keep_awake = QCheckBox("Keep the PC awake and unlocked while running")
+        self.minimize = QCheckBox("Hide the window while running or recording (it stays in the tray)")
+        card.body.addWidget(self.keep_awake)
+        card.body.addWidget(self.minimize)
+        lay.addWidget(card)
+        for sig in (self.start_delay.valueChanged, self.hold.valueChanged, self.keep_awake.toggled, self.minimize.toggled):
+            sig.connect(self.behaviour_changed)
+
+        card = Card("Access")
+        self.st_input = StatusRow("Clicking and typing")
+        self.st_record = StatusRow("Recording macros")
+        self.st_record.action.setText("Allow…")
+        self.st_record.action.clicked.connect(self.grant_requested)
+        self.st_hotkeys = StatusRow("Global hotkeys")
+        self.st_cursor = StatusRow("Cursor position (KWin)")
+        for w in (self.st_input, self.st_record, self.st_hotkeys, self.st_cursor):
+            card.body.addWidget(w)
+        lay.addWidget(card)
+
+        lay.addWidget(label(f"Autoclicker {__version__}", "caption"))
+        lay.addStretch(1)
+
+    def set_behaviour(self, b: dict) -> None:
+        for w in (self.start_delay, self.hold, self.keep_awake, self.minimize):
+            w.blockSignals(True)
+        self.start_delay.setValue(int(b["start_delay"]))
+        self.hold.setValue(int(b["hold_ms"]))
+        self.keep_awake.setChecked(bool(b["keep_awake"]))
+        self.minimize.setChecked(bool(b["minimize_on_start"]))
+        for w in (self.start_delay, self.hold, self.keep_awake, self.minimize):
+            w.blockSignals(False)
+
+    def behaviour(self) -> dict:
+        return {
+            "start_delay": self.start_delay.value(),
+            "hold_ms": self.hold.value(),
+            "keep_awake": self.keep_awake.isChecked(),
+            "minimize_on_start": self.minimize.isChecked(),
+        }
+
+    def set_hotkeys(self, keys: dict[str, int]) -> None:
+        for name, edit in self.hotkeys.items():
+            edit.blockSignals(True)
+            edit.setKeySequence(QKeySequence(keys.get(name, 0)))
+            edit.blockSignals(False)

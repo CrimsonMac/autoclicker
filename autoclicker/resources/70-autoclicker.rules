@@ -1,0 +1,6 @@
+# Autoclicker: give the user logged in at the seat access to input devices.
+# uinput  -> create the virtual mouse and keyboard used for clicking and typing
+# event*  -> read keyboards and mice while recording macros
+# Access follows the active session (uaccess), like game controllers do.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
+SUBSYSTEM=="input", KERNEL=="event*", TAG+="uaccess"

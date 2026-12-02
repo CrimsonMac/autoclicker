@@ -1,0 +1,572 @@
+import shlex
+import signal
+import sys
+import time
+
+from PyQt6.QtCore import QObject, QProcess, QRect, Qt, QTimer, pyqtClassInfo, pyqtSlot
+from PyQt6.QtDBus import QDBusConnection
+from PyQt6.QtGui import QAction, QGuiApplication, QIcon
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
+
+from . import APP_ID, APP_NAME, config
+from .core.dbus import DBusError, call
+from .core.engine import Engine
+from .core.hotkeys import Hotkeys
+from .core.inhibit import Inhibitor
+from .core.inject import Injector
+from .core.kwin import CursorTracker
+from .core.macro import MacroStore, build_steps
+from .core.recorder import Recorder, can_record
+from .paths import RES_DIR
+from .ui.picker import Picker
+from .ui.theme import STYLE
+from .ui.window import MainWindow
+
+RULES_FILE = "/etc/udev/rules.d/70-autoclicker.rules"
+
+REASONS = {
+    "time": "run time reached",
+    "count": "click limit reached",
+    "done": "finished",
+    "empty": "the macro has no steps",
+    "stopped": "stopped",
+}
+
+
+def _clock(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+@pyqtClassInfo("D-Bus Interface", APP_ID)
+class _AppAdaptor(QObject):
+    def __init__(self, ctrl: "Controller"):
+        super().__init__(ctrl)
+        self._ctrl = ctrl
+
+    @pyqtSlot()
+    def activate(self):
+        self._ctrl.show_window()
+
+
+class Controller(QObject):
+    def __init__(self, app: QApplication):
+        super().__init__()
+        self.app = app
+        self.cfg = config.load()
+        self.inj = Injector()
+        self.inj.open()
+        self.engine = Engine(self.inj, self)
+        self.hotkeys = Hotkeys(self)
+        self.cursor = CursorTracker(self)
+        self.recorder = Recorder()
+        self.store = MacroStore()
+        self.inhibitor = Inhibitor()
+        self.picker = Picker(self)
+
+        self.run_started = 0.0
+        self.run_info: dict = {}
+        self.run_end: float | None = None
+        self.counting_down = 0
+        self.rec_macro = None
+        self.rec_arming = 0
+        self.rec_activated_at: float | None = None
+        self.hid_for_run = False
+        self._pick_callback = None
+
+        self.win = MainWindow(self.store)
+        self.win.setWindowIcon(app.windowIcon())
+        w = self.win
+        w.clicker.set_config(self.cfg["clicker"])
+        w.settings.set_behaviour(self.cfg["behaviour"])
+        w.macros.rec_path.setChecked(self.cfg["behaviour"]["record_path"])
+        w.macros.rec_keys.setChecked(self.cfg["behaviour"]["record_keys"])
+        w.macros.load(self.cfg.get("last_macro"))
+
+        self._save_cfg_timer = QTimer(self, singleShot=True, interval=400, timeout=self._save_cfg)
+        self._save_macro_timer = QTimer(self, singleShot=True, interval=400, timeout=self._save_macro)
+        self._tick = QTimer(self, interval=500, timeout=self.update_status)
+        self._arm_timer = QTimer(self, interval=1000, timeout=self._arm_tick)
+
+        w.clicker.changed.connect(self._cfg_changed)
+        w.clicker.pick_requested.connect(lambda: self.pick(w.clicker.set_point))
+        w.clicker.key.capturing.connect(self.hotkeys.block)
+        w.macros.on_key_capture = self.hotkeys.block
+        w.macros.changed.connect(self._save_macro_timer.start)
+        w.macros.selected.connect(self._macro_selected)
+        w.macros.record_clicked.connect(lambda: self.toggle_record(from_ui=True))
+        w.macros.pick_requested.connect(self.pick)
+        w.macros.rec_path.toggled.connect(self._cfg_changed)
+        w.macros.rec_keys.toggled.connect(self._cfg_changed)
+        w.settings.behaviour_changed.connect(self._cfg_changed)
+        w.settings.hotkey_changed.connect(self._set_hotkey)
+        w.settings.grant_requested.connect(self.grant_access)
+        for edit in w.settings.hotkeys.values():
+            edit._on_focus = self.hotkeys.block
+        w.primary_clicked.connect(self._primary)
+        w.page_changed.connect(self._page_changed)
+        w.closing.connect(self.quit)
+
+        self.engine.countdown.connect(self._on_countdown)
+        self.engine.started.connect(self._on_started)
+        self.engine.progress.connect(self._on_progress)
+        self.engine.finished.connect(self._on_finished)
+        self.hotkeys.activated.connect(self._on_hotkey)
+        self.hotkeys.changed.connect(self._hotkeys_changed)
+        self.cursor.moved.connect(self.recorder.add_move)
+        self.cursor.geometry_changed.connect(lambda *g: self.inj.set_layout(*g))
+        self.picker.picked.connect(self._picked)
+        self.picker.cancelled.connect(self._pick_done)
+        app.applicationStateChanged.connect(self._app_state)
+
+        self._make_tray()
+        self.hotkeys.register()
+        w.set_page(self.cfg.get("page", "clicker"))
+        self.refresh_access()
+        self.update_status()
+
+    # --- window / tray -------------------------------------------------
+    def _make_tray(self):
+        self.tray = QSystemTrayIcon(self.app.windowIcon(), self)
+        self.tray.setToolTip(APP_NAME)
+        menu = QMenu()
+        self.tray_show = menu.addAction("Show window", self.toggle_window)
+        menu.addSeparator()
+        self.tray_clicker = menu.addAction("Start clicker", self.toggle_clicker)
+        self.tray_macro = menu.addAction("Play macro", self.toggle_macro)
+        menu.addSeparator()
+        menu.addAction(QAction("Quit", menu, triggered=self.quit))
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(
+            lambda reason: self.toggle_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None
+        )
+        self._tray_menu = menu
+        self.tray.show()
+
+    def show_window(self):
+        self.win.show()
+        self.win.raise_()
+        self.win.activateWindow()
+
+    def toggle_window(self):
+        if self.win.isVisible():
+            self.win.hide()
+        else:
+            self.show_window()
+
+    def _app_state(self, state):
+        if state == Qt.ApplicationState.ApplicationActive and self.recorder.active and self.rec_activated_at is None:
+            if time.monotonic() - self.recorder.started_at > 0.5:
+                self.rec_activated_at = time.monotonic()
+
+    # --- settings ------------------------------------------------------
+    def _cfg_changed(self, *_):
+        self.cfg["clicker"] = self.win.clicker.get_config()
+        self.cfg["behaviour"].update(self.win.settings.behaviour())
+        self.cfg["behaviour"]["record_path"] = self.win.macros.rec_path.isChecked()
+        self.cfg["behaviour"]["record_keys"] = self.win.macros.rec_keys.isChecked()
+        self._save_cfg_timer.start()
+
+    def _save_cfg(self):
+        try:
+            config.save(self.cfg)
+        except OSError:
+            pass
+
+    def _save_macro(self):
+        m = self.win.macros.current()
+        if m:
+            self.store.save(m)
+
+    def _macro_selected(self, name: str):
+        self.cfg["last_macro"] = name
+        self._save_cfg_timer.start()
+
+    def _page_changed(self, page: str):
+        self.cfg["page"] = page
+        self._save_cfg_timer.start()
+        self.update_status()
+
+    def _set_hotkey(self, name: str, key: int):
+        actual = self.hotkeys.set_key(name, key)
+        if key and actual != key:
+            QMessageBox.warning(self.win, "Hotkey taken", "That key is already used by another shortcut. Pick a different one.")
+
+    def _hotkeys_changed(self):
+        self.win.settings.set_hotkeys(self.hotkeys.keys)
+        self.refresh_access()
+        self.update_status()
+
+    def refresh_access(self):
+        s = self.win.settings
+        s.st_input.set_state(self.inj.ready, "Ready" if self.inj.ready else f"Can't create virtual input devices: {self.inj.error}")
+        rec_ok = can_record()
+        s.st_record.set_state(rec_ok, "Ready" if rec_ok else "Needs one-time access to read your keyboard and mouse.")
+        s.st_record.action.setVisible(not rec_ok or not self.inj.ready)
+        s.st_hotkeys.set_state(self.hotkeys.available, "Registered with KDE" if self.hotkeys.available else f"Unavailable: {self.hotkeys.error}")
+        s.st_cursor.set_state(self.cursor.error is None, "Used while recording" if self.cursor.error is None else self.cursor.error)
+        if not self.inj.ready:
+            self.win.show_banner("Autoclicker can't create its virtual mouse and keyboard yet.", "Allow access…", self.grant_access)
+        else:
+            self.win.hide_banner()
+
+    def grant_access(self):
+        rules = RES_DIR / "70-autoclicker.rules"
+        script = (
+            f"install -Dm644 {shlex.quote(str(rules))} {RULES_FILE} && "
+            "udevadm control --reload-rules && "
+            "udevadm trigger --action=change --subsystem-match=input --subsystem-match=misc && "
+            "udevadm settle --timeout=5"
+        )
+        proc = QProcess(self)
+        proc.finished.connect(lambda code, _status: self._granted(code, proc))
+        proc.start("pkexec", ["/bin/sh", "-c", script])
+
+    def _granted(self, code: int, proc: QProcess):
+        proc.deleteLater()
+        if code != 0:
+            self.refresh_access()
+            return
+        QTimer.singleShot(800, self._after_grant)
+
+    def _after_grant(self):
+        if not self.inj.ready:
+            self.inj.open()
+        self.refresh_access()
+        self.update_status()
+
+    # --- picking -------------------------------------------------------
+    def pick(self, callback):
+        if self.picker.active or self.engine.running or self.recorder.active:
+            return
+        self._pick_callback = callback
+        self.win.hide()
+        QTimer.singleShot(150, self.picker.start)
+
+    def _picked(self, x, y):
+        cb, self._pick_callback = self._pick_callback, None
+        self._pick_done()
+        if cb:
+            cb(x, y)
+
+    def _pick_done(self):
+        self.show_window()
+
+    # --- running -------------------------------------------------------
+    def _layout(self):
+        if self.cursor.geometry:
+            self.inj.set_layout(*self.cursor.geometry)
+            return
+        rect = QRect()
+        for screen in QGuiApplication.screens():
+            rect = rect.united(screen.geometry())
+        self.inj.set_layout(rect.x(), rect.y(), rect.width(), rect.height())
+
+    def busy(self) -> bool:
+        return self.engine.running or self.recorder.active or bool(self.rec_arming)
+
+    def _primary(self):
+        if self.engine.running:
+            self.engine.stop()
+        elif self.recorder.active or self.rec_arming:
+            self.toggle_record(from_ui=True)
+        elif self.win.page() == "macros":
+            self.toggle_macro(from_ui=True)
+        else:
+            self.toggle_clicker(from_ui=True)
+
+    def _on_hotkey(self, action: str):
+        if self.picker.active:
+            return
+        if action == "toggle-clicker":
+            self.toggle_clicker()
+        elif action == "toggle-macro":
+            self.toggle_macro()
+        elif action == "toggle-record":
+            self.toggle_record()
+
+    def _start_delay(self, from_ui: bool) -> int:
+        return int(self.cfg["behaviour"]["start_delay"]) if from_ui else 0
+
+    def _hide_for_run(self, from_ui: bool):
+        self.hid_for_run = from_ui and self.cfg["behaviour"]["minimize_on_start"] and self.win.isVisible()
+        if self.hid_for_run:
+            self.win.hide()
+
+    def toggle_clicker(self, from_ui: bool = False):
+        if self.engine.running:
+            self.engine.stop()
+            return
+        if self.recorder.active or self.rec_arming:
+            return
+        problem = self.win.clicker.validate()
+        if problem:
+            self.show_window()
+            self.win.set_page("clicker")
+            self.win.set_status(problem)
+            return
+        c = self.win.clicker.get_config()
+        iv, rt = c["interval"], c["run_time"]
+        run = dict(c)
+        run["interval"] = iv["h"] * 3600 + iv["m"] * 60 + iv["s"] + iv["ms"] / 1000
+        run["run_time"] = rt["h"] * 3600 + rt["m"] * 60 + rt["s"]
+        run["hold"] = int(self.cfg["behaviour"]["hold_ms"]) / 1000
+        self._layout()
+        self.run_info = {"mode": "clicker", "count": 0, "limit": run["max_clicks"]}
+        self.run_end = run["run_time"] or None
+        if self.engine.start_clicker(run, self._start_delay(from_ui)):
+            self._hide_for_run(from_ui)
+        self.update_status()
+
+    def toggle_macro(self, from_ui: bool = False):
+        if self.engine.running:
+            self.engine.stop()
+            return
+        if self.recorder.active or self.rec_arming:
+            return
+        m = self.win.macros.current()
+        if not m or not m.steps:
+            self.show_window()
+            self.win.set_page("macros")
+            self.win.set_status("This macro has no steps yet. Record one or add steps.")
+            return
+        self._layout()
+        pb = m.playback
+        rt = pb.get("run_time") or {}
+        self.run_info = {"mode": "macro", "loop": 0, "repeat": int(pb.get("repeat", 1)), "name": m.name}
+        self.run_end = (rt.get("h", 0) * 3600 + rt.get("m", 0) * 60 + rt.get("s", 0)) or None
+        if self.engine.start_macro(m.steps, pb, self._start_delay(from_ui)):
+            self._hide_for_run(from_ui)
+        self.update_status()
+
+    def _on_countdown(self, left: int):
+        self.counting_down = left
+        self.update_status()
+
+    def _on_started(self, mode: str):
+        self.counting_down = 0
+        self.run_started = time.monotonic()
+        if self.cfg["behaviour"]["keep_awake"]:
+            self.inhibitor.acquire("Autoclicker is running")
+        self._tick.start()
+        self.update_status()
+
+    def _on_progress(self, info: dict):
+        self.run_info.update(info)
+
+    def _on_finished(self, mode: str, reason: str):
+        self.counting_down = 0
+        self._tick.stop()
+        self.inhibitor.release()
+        elapsed = time.monotonic() - self.run_started if self.run_started else 0
+        what = (f"{self.run_info.get('count', 0):,} clicks" if mode == "clicker"
+                else f"{self.run_info.get('loop', 0)} run(s) of “{self.run_info.get('name', '')}”")
+        why = REASONS.get(reason, reason)
+        msg = f"Done: {what} in {_clock(elapsed)}, {why}." if self.run_started else "Cancelled."
+        self.run_started = 0.0
+        self.update_status(msg)
+        if self.hid_for_run:
+            self.hid_for_run = False
+            self.show_window()
+        elif not self.win.isVisible() and reason not in ("stopped",):
+            self.tray.showMessage(APP_NAME, msg, self.app.windowIcon(), 5000)
+
+    # --- recording -----------------------------------------------------
+    def toggle_record(self, from_ui: bool = False):
+        if self.recorder.active:
+            self._stop_record(from_ui)
+            return
+        if self.rec_arming:
+            self._arm_timer.stop()
+            self.rec_arming = 0
+            if self.hid_for_run:
+                self.hid_for_run = False
+                self.show_window()
+            self.update_status("Recording cancelled.")
+            return
+        if self.engine.running:
+            return
+        if not can_record():
+            self.show_window()
+            self.win.set_page("settings")
+            self.win.show_banner("Recording needs one-time access to read your keyboard and mouse.", "Allow access…", self.grant_access)
+            return
+        macros = self.win.macros
+        if self.win.page() != "macros":
+            self.win.set_page("macros")
+        m = macros.current()
+        if m and m.steps:
+            if from_ui:
+                box = QMessageBox(self.win)
+                box.setWindowTitle("Record macro")
+                box.setText(f"“{m.name}” already has steps.")
+                replace = box.addButton("Replace them", QMessageBox.ButtonRole.DestructiveRole)
+                new = box.addButton("Record a new macro", QMessageBox.ButtonRole.AcceptRole)
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.exec()
+                if box.clickedButton() is new:
+                    m = macros.new_macro()
+                elif box.clickedButton() is not replace:
+                    return
+            else:
+                m = macros.new_macro()
+        self.rec_macro = m
+        self.rec_arming = self._start_delay(from_ui)
+        self._hide_for_run(from_ui)
+        if self.rec_arming:
+            self._arm_timer.start()
+            self.update_status()
+        else:
+            self._begin_record()
+
+    def _arm_tick(self):
+        self.rec_arming -= 1
+        if self.rec_arming <= 0:
+            self._arm_timer.stop()
+            self.rec_arming = 0
+            self._begin_record()
+        else:
+            self.update_status()
+
+    def _begin_record(self):
+        self.recorder.ignore_keys = self.hotkeys.evdev_codes()
+        try:
+            self.recorder.start(keys=self.win.macros.rec_keys.isChecked(), mouse=True)
+        except PermissionError as ex:
+            self.show_window()
+            self.update_status(f"Can't record: {ex}")
+            return
+        self.rec_activated_at = None
+        if not self.cursor.start():
+            self.tray.showMessage(APP_NAME, "Cursor positions are unavailable; clicks will replay wherever the cursor is.",
+                                  self.app.windowIcon(), 5000)
+        self.win.macros.set_recording(True, self.hotkeys.text("toggle-record"))
+        self.update_status()
+
+    def _stop_record(self, from_ui: bool):
+        now = time.monotonic()
+        events = self.recorder.stop()
+        self.cursor.stop()
+        start = self.recorder.started_at
+        cut = None
+        if from_ui:
+            # Drop the clicks used to come back to this window and press Stop.
+            base = self.rec_activated_at or now
+            downs = [ev[0] for ev in events if ev[1] == "button" and ev[3] and ev[0] <= base and base - ev[0] <= 2.0]
+            cut = downs[-1] if downs else base
+        steps = build_steps(events, start, self.win.macros.rec_path.isChecked(), cut)
+        m = self.rec_macro
+        self.rec_macro = None
+        macros = self.win.macros
+        if m is not None:
+            m.steps = steps
+            self.store.save(m)
+            if macros.current() is m:
+                macros.refresh()
+        macros.set_recording(False, self.hotkeys.text("toggle-record"))
+        if self.hid_for_run:
+            self.hid_for_run = False
+            self.show_window()
+        rows = len(macros._rows) if macros.current() is m else len(steps)
+        self.update_status(f"Recorded {rows} actions ({len(steps)} steps)." if steps else "Nothing was recorded.")
+
+    # --- status --------------------------------------------------------
+    def update_status(self, message: str | None = None):
+        w = self.win
+        hk = self.hotkeys
+        page = w.page()
+        tray_tip = APP_NAME
+        if self.rec_arming:
+            w.set_status(f"Recording starts in {self.rec_arming}…", True)
+            w.set_primary("Cancel", True)
+            w.macros.set_recording(True, hk.text("toggle-record"))
+        elif self.recorder.active:
+            key = hk.text("toggle-record")
+            w.set_status(f"Recording… press {key} to stop." if key else "Recording…", True)
+            w.set_primary("Stop recording", True)
+            tray_tip = f"{APP_NAME}: recording"
+        elif self.engine.running:
+            info = self.run_info
+            if self.counting_down:
+                text = f"Starting in {self.counting_down}…"
+            else:
+                elapsed = time.monotonic() - self.run_started
+                if info.get("mode") == "clicker":
+                    text = f"Clicking  ·  {info.get('count', 0):,}"
+                    if info.get("limit"):
+                        text += f" / {info['limit']:,}"
+                    text += f" clicks  ·  {_clock(elapsed)}"
+                else:
+                    rep = info.get("repeat", 1)
+                    text = f"Playing “{info.get('name', '')}”  ·  run {max(info.get('loop', 0), 1)}"
+                    text += f" of {rep}" if rep else ""
+                    text += f"  ·  {_clock(elapsed)}"
+                if self.run_end:
+                    text += f"  ·  {_clock(max(self.run_end - elapsed, 0))} left"
+            tray_tip = f"{APP_NAME}: {text}"
+            key = hk.text("toggle-clicker" if info.get("mode") == "clicker" else "toggle-macro")
+            w.set_status(text, True)
+            w.set_primary(f"Stop   {key}".rstrip(), True)
+        else:
+            if page == "macros":
+                key, rkey = hk.text("toggle-macro"), hk.text("toggle-record")
+                idle = "Ready." + (f"  {key} plays,  {rkey} records." if key and rkey else "")
+                w.set_primary(f"Play macro   {key}".rstrip(), False, self.inj.ready)
+            else:
+                key = hk.text("toggle-clicker")
+                idle = "Ready." + (f"  {key} starts and stops from anywhere." if key else "")
+                w.set_primary(f"Start   {key}".rstrip(), False, self.inj.ready)
+            w.set_status(message or idle)
+        self.tray.setToolTip(tray_tip)
+        self.tray_clicker.setText("Stop clicker" if self.engine.mode == "clicker" else "Start clicker")
+        self.tray_macro.setText("Stop macro" if self.engine.mode == "macro" else "Play macro")
+        self.tray_show.setText("Hide window" if w.isVisible() else "Show window")
+
+    # --- shutdown ------------------------------------------------------
+    def quit(self):
+        if getattr(self, "_quitting", False):
+            return
+        self._quitting = True
+        self.engine.stop(wait=True)
+        if self.recorder.active:
+            self.recorder.stop()
+        self.cursor.shutdown()
+        self.inhibitor.release()
+        self.inj.release_all()
+        self.inj.close()
+        self._save_cfg()
+        self._save_macro()
+        self.tray.hide()
+        self.app.quit()
+
+
+def main() -> int:
+    QApplication.setDesktopFileName(APP_ID)
+    app = QApplication(sys.argv)
+    app.setApplicationName("autoclicker")
+    app.setApplicationDisplayName(APP_NAME)
+    app.setQuitOnLastWindowClosed(False)
+
+    bus = QDBusConnection.sessionBus()
+    if not bus.registerService(APP_ID):
+        try:
+            call(APP_ID, "/app", APP_ID, "activate")
+        except DBusError:
+            pass
+        return 0
+
+    icon = QIcon.fromTheme(APP_ID)
+    if icon.isNull():
+        icon = QIcon(str(RES_DIR / "icons" / f"{APP_ID}.svg"))
+    app.setWindowIcon(icon)
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+
+    ctrl = Controller(app)
+    bus.registerObject("/app", _AppAdaptor(ctrl), QDBusConnection.RegisterOption.ExportAllSlots)
+    signal.signal(signal.SIGINT, lambda *_: ctrl.quit())
+    signal.signal(signal.SIGTERM, lambda *_: ctrl.quit())
+    QTimer(app, interval=300, timeout=lambda: None).start()  # let Python see signals
+    if "--hidden" not in sys.argv:
+        ctrl.show_window()
+    return app.exec()

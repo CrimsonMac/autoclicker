@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Autoclicker
+GenericName=Auto clicker and macro recorder
+Comment=Click, press keys and replay mouse and keyboard macros automatically
+Exec=@EXEC@
+Icon=io.github.crimsonmac.Autoclicker
+Terminal=false
+Categories=Utility;
+Keywords=click;clicker;macro;automation;mouse;keyboard;afk;
+StartupNotify=true
+SingleMainWindow=true

@@ -1,4 +1,5 @@
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QValidator
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QButtonGroup,
@@ -24,8 +25,36 @@ def label(text: str, role: str | None = None) -> QLabel:
     return lbl
 
 
+class OptionalSpin(QSpinBox):
+    """Spin box whose lowest value means "none": clearing the text selects it."""
+
+    def _core(self, text: str) -> str:
+        text = text.strip()
+        prefix, suffix = self.prefix().strip(), self.suffix().strip()
+        if prefix and text.startswith(prefix):
+            text = text[len(prefix):]
+        if suffix and text.endswith(suffix):
+            text = text[: -len(suffix)]
+        return text.strip()
+
+    def _is_blank(self, text: str) -> bool:
+        core = self._core(text)
+        return core == "" or core == self.specialValueText().strip()
+
+    def validate(self, text, pos):
+        if self._is_blank(text):
+            return QValidator.State.Acceptable, text, pos
+        return super().validate(text, pos)
+
+    def valueFromText(self, text):  # noqa: N802
+        return self.minimum() if self._is_blank(text) else super().valueFromText(text)
+
+    def fixup(self, text):
+        return self.specialValueText() if self._is_blank(text) else super().fixup(text)
+
+
 def spin(minimum=0, maximum=999, *, special: str | None = None, suffix: str = "", prefix: str = "", width: int | None = None) -> QSpinBox:
-    box = QSpinBox()
+    box = OptionalSpin() if special is not None else QSpinBox()
     box.setRange(minimum, maximum)
     box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
     box.setAlignment(Qt.AlignmentFlag.AlignCenter)

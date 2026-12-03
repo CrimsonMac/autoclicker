@@ -46,7 +46,7 @@ class _AppAdaptor(QObject):
 
     @pyqtSlot()
     def activate(self):
-        self._ctrl.show_window()
+        self._ctrl.show_window(activate=True)
 
 
 class Controller(QObject):
@@ -143,16 +143,20 @@ class Controller(QObject):
         self._tray_menu = menu
         self.tray.show()
 
-    def show_window(self):
+    def show_window(self, activate: bool = False):
+        # Only ask for focus when the user asked for the window. An activation
+        # request makes KWin show launch feedback (the icon at the cursor), and
+        # would steal focus from a game after a run.
         self.win.show()
-        self.win.raise_()
-        self.win.activateWindow()
+        if activate:
+            self.win.raise_()
+            self.win.activateWindow()
 
     def toggle_window(self):
         if self.win.isVisible():
             self.win.hide()
         else:
-            self.show_window()
+            self.show_window(activate=True)
 
     def _app_state(self, state):
         if state == Qt.ApplicationState.ApplicationActive and self.recorder.active and self.rec_activated_at is None:
@@ -285,8 +289,11 @@ class Controller(QObject):
         elif action == "toggle-record":
             self.toggle_record()
 
-    def _start_delay(self, from_ui: bool) -> int:
-        return int(self.cfg["behaviour"]["start_delay"]) if from_ui else 0
+    def _start_delay(self, from_ui: bool, recording: bool = False) -> int:
+        b = self.cfg["behaviour"]
+        if from_ui:
+            return int(b["start_delay"])
+        return 0 if recording else int(b["hotkey_delay"])
 
     def _hide_for_run(self, from_ui: bool):
         self.hid_for_run = from_ui and self.cfg["behaviour"]["minimize_on_start"] and self.win.isVisible()
@@ -411,7 +418,7 @@ class Controller(QObject):
             else:
                 m = macros.new_macro()
         self.rec_macro = m
-        self.rec_arming = self._start_delay(from_ui)
+        self.rec_arming = self._start_delay(from_ui, recording=True)
         self._hide_for_run(from_ui)
         if self.rec_arming:
             self._arm_timer.start()

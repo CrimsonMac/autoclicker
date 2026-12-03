@@ -23,6 +23,7 @@ DEFAULTS = {
     },
     "behaviour": {
         "start_delay": 3,
+        "hotkey_delay": 0,
         "hold_ms": 15,
         "keep_awake": True,
         "minimize_on_start": True,

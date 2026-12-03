@@ -86,8 +86,12 @@ class SettingsPage(QWidget):
 
         card = Card("Behaviour")
         self.start_delay = spin(0, 60, suffix=" s", width=90)
-        self.start_delay.setToolTip("Countdown when you start with the on-screen button, so you can move the cursor first. Hotkeys start immediately.")
-        card.body.addLayout(row("Start countdown", self.start_delay, caption_width=190))
+        self.start_delay.setToolTip("Countdown when you start with the on-screen button, so you can move the cursor first.")
+        card.body.addLayout(row("Start delay (button)", self.start_delay, caption_width=190))
+        self.hotkey_delay = spin(0, 3600, suffix=" s", special="none", width=90)
+        self.hotkey_delay.setToolTip("Wait this long after the clicker or play hotkey before starting, e.g. to turn the screens off first. "
+                                     "Press the hotkey again to cancel. Recording always starts immediately.")
+        card.body.addLayout(row("Start delay (hotkey)", self.hotkey_delay, caption_width=190))
         self.hold = spin(1, 1000, suffix=" ms", width=90)
         self.hold.setToolTip("How long each click or key press is held down. Raise it if a game misses clicks.")
         card.body.addLayout(row("Click hold time", self.hold, caption_width=190))
@@ -96,7 +100,7 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.keep_awake)
         card.body.addWidget(self.minimize)
         lay.addWidget(card)
-        for sig in (self.start_delay.valueChanged, self.hold.valueChanged, self.keep_awake.toggled, self.minimize.toggled):
+        for sig in (self.start_delay.valueChanged, self.hotkey_delay.valueChanged, self.hold.valueChanged, self.keep_awake.toggled, self.minimize.toggled):
             sig.connect(self.behaviour_changed)
 
         card = Card("Access")
@@ -114,18 +118,20 @@ class SettingsPage(QWidget):
         lay.addStretch(1)
 
     def set_behaviour(self, b: dict) -> None:
-        for w in (self.start_delay, self.hold, self.keep_awake, self.minimize):
+        for w in (self.start_delay, self.hotkey_delay, self.hold, self.keep_awake, self.minimize):
             w.blockSignals(True)
         self.start_delay.setValue(int(b["start_delay"]))
+        self.hotkey_delay.setValue(int(b["hotkey_delay"]))
         self.hold.setValue(int(b["hold_ms"]))
         self.keep_awake.setChecked(bool(b["keep_awake"]))
         self.minimize.setChecked(bool(b["minimize_on_start"]))
-        for w in (self.start_delay, self.hold, self.keep_awake, self.minimize):
+        for w in (self.start_delay, self.hotkey_delay, self.hold, self.keep_awake, self.minimize):
             w.blockSignals(False)
 
     def behaviour(self) -> dict:
         return {
             "start_delay": self.start_delay.value(),
+            "hotkey_delay": self.hotkey_delay.value(),
             "hold_ms": self.hold.value(),
             "keep_awake": self.keep_awake.isChecked(),
             "minimize_on_start": self.minimize.isChecked(),

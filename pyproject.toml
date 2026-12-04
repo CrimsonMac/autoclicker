@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoclicker"
+dynamic = ["version"]
+description = "Auto clicker and mouse/keyboard macro recorder for Linux (KDE Plasma, Wayland) and Windows"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "CrimsonMac" }]
+requires-python = ">=3.10"
+dependencies = [
+    "PyQt6>=6.5",
+    "evdev>=1.6; sys_platform == 'linux'",
+]
+
+[project.urls]
+Homepage = "https://github.com/CrimsonMac/autoclicker"
+
+[project.gui-scripts]
+autoclicker = "autoclicker.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "autoclicker.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["autoclicker*"]
+
+[tool.setuptools.package-data]
+autoclicker = ["resources/icons/*"]
+"autoclicker.platform.linux" = ["*.rules", "*.js"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py310"
+
+[tool.ruff.lint.per-file-ignores]
+"autoclicker/ui/theme.py" = ["E501"]  # one-line style sheet rules

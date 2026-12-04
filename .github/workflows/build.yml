@@ -67,6 +67,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: Autoclicker-windows
@@ -75,5 +76,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" Autoclicker.exe --repo "$GITHUB_REPOSITORY" --draft \
-            --title "Autoclicker ${TAG#v}" --notes "SHA-256: $(sha256sum Autoclicker.exe | cut -d' ' -f1)"
+          version="${TAG#v}"
+          linux="autoclicker-$version-linux.tar.gz"
+          git archive --format=tar.gz --prefix="autoclicker-$version/" -o "$linux" "$TAG"
+          notes="$(printf 'SHA-256\n\n    %s\n    %s\n' "$(sha256sum Autoclicker.exe)" "$(sha256sum "$linux")")"
+          gh release create "$TAG" Autoclicker.exe "$linux" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Autoclicker $version" --notes "$notes"

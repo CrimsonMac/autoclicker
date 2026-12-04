@@ -43,6 +43,8 @@ Autoclicker.exe is not code-signed, so Windows SmartScreen may warn about it the
 
 ### Linux
 
+Download **autoclicker-<version>-linux.tar.gz** from the [Releases](https://github.com/CrimsonMac/autoclicker/releases) page, unpack it and run `./install.sh` in it. Or clone the repository:
+
 ```sh
 git clone https://github.com/CrimsonMac/autoclicker.git
 cd autoclicker
@@ -96,7 +98,7 @@ pip install PyQt6 pyinstaller
 pyinstaller --noconfirm packaging\windows\autoclicker.spec    # output: dist\Autoclicker.exe
 ```
 
-GitHub Actions runs the tests on Linux and Windows for every push, builds the exe, runs its self-test, and attaches it to a draft release when a `v*` tag is pushed. The version comes from `autoclicker/__init__.py`.
+GitHub Actions runs the tests on Linux and Windows for every push, builds the exe, runs its self-test, and attaches it with a Linux archive to a draft release when a `v*` tag is pushed. The version comes from `autoclicker/__init__.py`.
 
 Repository layout:
 

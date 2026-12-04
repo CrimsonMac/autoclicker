@@ -1,28 +1,22 @@
-import shlex
+"""Application controller: wires the window, tray, engine and platform backend."""
+
 import signal
 import sys
 import time
 
-from PyQt6.QtCore import QObject, QProcess, QRect, Qt, QTimer, pyqtClassInfo, pyqtSlot
-from PyQt6.QtDBus import QDBusConnection
-from PyQt6.QtGui import QAction, QGuiApplication, QIcon
+from PyQt6.QtCore import QObject, Qt, QTimer
+from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_ID, APP_NAME, config
-from .core.dbus import DBusError, call
 from .core.engine import Engine
-from .core.hotkeys import Hotkeys
-from .core.inhibit import Inhibitor
-from .core.inject import Injector
-from .core.kwin import CursorTracker
 from .core.macro import MacroStore, build_steps
-from .core.recorder import Recorder, can_record
 from .paths import RES_DIR
+from .platform import backend
 from .ui.picker import Picker
 from .ui.theme import STYLE
 from .ui.window import MainWindow
-
-RULES_FILE = "/etc/udev/rules.d/70-autoclicker.rules"
 
 REASONS = {
     "time": "run time reached",
@@ -38,30 +32,18 @@ def _clock(seconds: float) -> str:
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
-@pyqtClassInfo("D-Bus Interface", APP_ID)
-class _AppAdaptor(QObject):
-    def __init__(self, ctrl: "Controller"):
-        super().__init__(ctrl)
-        self._ctrl = ctrl
-
-    @pyqtSlot()
-    def activate(self):
-        self._ctrl.show_window(activate=True)
-
-
 class Controller(QObject):
     def __init__(self, app: QApplication):
         super().__init__()
         self.app = app
         self.cfg = config.load()
-        self.inj = Injector()
+        self.inj = backend.Injector()
         self.inj.open()
         self.engine = Engine(self.inj, self)
-        self.hotkeys = Hotkeys(self)
-        self.cursor = CursorTracker(self)
-        self.recorder = Recorder()
+        self.hotkeys = backend.Hotkeys(self.cfg["hotkeys"], self._save_hotkeys, self)
+        self.recorder = backend.Recorder()
         self.store = MacroStore()
-        self.inhibitor = Inhibitor()
+        self.inhibitor = backend.Inhibitor()
         self.picker = Picker(self)
 
         self.run_started = 0.0
@@ -113,8 +95,6 @@ class Controller(QObject):
         self.engine.finished.connect(self._on_finished)
         self.hotkeys.activated.connect(self._on_hotkey)
         self.hotkeys.changed.connect(self._hotkeys_changed)
-        self.cursor.moved.connect(self.recorder.add_move)
-        self.cursor.geometry_changed.connect(lambda *g: self.inj.set_layout(*g))
         self.picker.picked.connect(self._picked)
         self.picker.cancelled.connect(self._pick_done)
         app.applicationStateChanged.connect(self._app_state)
@@ -196,42 +176,32 @@ class Controller(QObject):
         if key and actual != key:
             QMessageBox.warning(self.win, "Hotkey taken", "That key is already used by another shortcut. Pick a different one.")
 
+    def _save_hotkeys(self, keys: dict):
+        self.cfg["hotkeys"] = dict(keys)
+        self._save_cfg_timer.start()
+
     def _hotkeys_changed(self):
         self.win.settings.set_hotkeys(self.hotkeys.keys)
         self.refresh_access()
         self.update_status()
 
     def refresh_access(self):
-        s = self.win.settings
-        s.st_input.set_state(self.inj.ready, "Ready" if self.inj.ready else f"Can't create virtual input devices: {self.inj.error}")
-        rec_ok = can_record()
-        s.st_record.set_state(rec_ok, "Ready" if rec_ok else "Needs one-time access to read your keyboard and mouse.")
-        s.st_record.action.setVisible(not rec_ok or not self.inj.ready)
-        s.st_hotkeys.set_state(self.hotkeys.available, "Registered with KDE" if self.hotkeys.available else f"Unavailable: {self.hotkeys.error}")
-        s.st_cursor.set_state(self.cursor.error is None, "Used while recording" if self.cursor.error is None else self.cursor.error)
+        self.win.settings.set_access(backend.access(self.inj, self.recorder, self.hotkeys))
         if not self.inj.ready:
-            self.win.show_banner("Autoclicker can't create its virtual mouse and keyboard yet.", "Allow access…", self.grant_access)
+            self.win.show_banner(
+                "Autoclicker can't create its virtual mouse and keyboard yet.", "Allow access…", self.grant_access
+            )
         else:
             self.win.hide_banner()
 
     def grant_access(self):
-        rules = RES_DIR / "70-autoclicker.rules"
-        script = (
-            f"install -Dm644 {shlex.quote(str(rules))} {RULES_FILE} && "
-            "udevadm control --reload-rules && "
-            "udevadm trigger --action=change --subsystem-match=input --subsystem-match=misc && "
-            "udevadm settle --timeout=5"
-        )
-        proc = QProcess(self)
-        proc.finished.connect(lambda code, _status: self._granted(code, proc))
-        proc.start("pkexec", ["/bin/sh", "-c", script])
+        backend.grant(self, self._granted)
 
-    def _granted(self, code: int, proc: QProcess):
-        proc.deleteLater()
-        if code != 0:
+    def _granted(self, ok: bool):
+        if ok:
+            QTimer.singleShot(800, self._after_grant)
+        else:
             self.refresh_access()
-            return
-        QTimer.singleShot(800, self._after_grant)
 
     def _after_grant(self):
         if not self.inj.ready:
@@ -257,15 +227,6 @@ class Controller(QObject):
         self.show_window()
 
     # --- running -------------------------------------------------------
-    def _layout(self):
-        if self.cursor.geometry:
-            self.inj.set_layout(*self.cursor.geometry)
-            return
-        rect = QRect()
-        for screen in QGuiApplication.screens():
-            rect = rect.united(screen.geometry())
-        self.inj.set_layout(rect.x(), rect.y(), rect.width(), rect.height())
-
     def busy(self) -> bool:
         return self.engine.running or self.recorder.active or bool(self.rec_arming)
 
@@ -318,7 +279,7 @@ class Controller(QObject):
         run["interval"] = iv["h"] * 3600 + iv["m"] * 60 + iv["s"] + iv["ms"] / 1000
         run["run_time"] = rt["h"] * 3600 + rt["m"] * 60 + rt["s"]
         run["hold"] = int(self.cfg["behaviour"]["hold_ms"]) / 1000
-        self._layout()
+        self.inj.prepare()
         self.run_info = {"mode": "clicker", "count": 0, "limit": run["max_clicks"]}
         self.run_end = run["run_time"] or None
         if self.engine.start_clicker(run, self._start_delay(from_ui)):
@@ -337,7 +298,7 @@ class Controller(QObject):
             self.win.set_page("macros")
             self.win.set_status("This macro has no steps yet. Record one or add steps.")
             return
-        self._layout()
+        self.inj.prepare()
         pb = m.playback
         rt = pb.get("run_time") or {}
         self.run_info = {"mode": "macro", "loop": 0, "repeat": int(pb.get("repeat", 1)), "name": m.name}
@@ -393,10 +354,12 @@ class Controller(QObject):
             return
         if self.engine.running:
             return
-        if not can_record():
+        if not self.recorder.available():
             self.show_window()
             self.win.set_page("settings")
-            self.win.show_banner("Recording needs one-time access to read your keyboard and mouse.", "Allow access…", self.grant_access)
+            self.win.show_banner(
+                "Recording needs one-time access to read your keyboard and mouse.", "Allow access…", self.grant_access
+            )
             return
         macros = self.win.macros
         if self.win.page() != "macros":
@@ -436,7 +399,7 @@ class Controller(QObject):
             self.update_status()
 
     def _begin_record(self):
-        self.recorder.ignore_keys = self.hotkeys.evdev_codes()
+        self.recorder.ignore_keys = self.hotkeys.ignore_codes()
         try:
             self.recorder.start(keys=self.win.macros.rec_keys.isChecked(), mouse=True)
         except PermissionError as ex:
@@ -444,16 +407,14 @@ class Controller(QObject):
             self.update_status(f"Can't record: {ex}")
             return
         self.rec_activated_at = None
-        if not self.cursor.start():
-            self.tray.showMessage(APP_NAME, "Cursor positions are unavailable; clicks will replay wherever the cursor is.",
-                                  self.app.windowIcon(), 5000)
+        if self.recorder.warning:
+            self.tray.showMessage(APP_NAME, self.recorder.warning, self.app.windowIcon(), 5000)
         self.win.macros.set_recording(True, self.hotkeys.text("toggle-record"))
         self.update_status()
 
     def _stop_record(self, from_ui: bool):
         now = time.monotonic()
         events = self.recorder.stop()
-        self.cursor.stop()
         start = self.recorder.started_at
         cut = None
         if from_ui:
@@ -537,7 +498,8 @@ class Controller(QObject):
         self.engine.stop(wait=True)
         if self.recorder.active:
             self.recorder.stop()
-        self.cursor.shutdown()
+        self.recorder.shutdown()
+        self.hotkeys.unregister()
         self.inhibitor.release()
         self.inj.release_all()
         self.inj.close()
@@ -547,6 +509,60 @@ class Controller(QObject):
         self.app.quit()
 
 
+def _single_instance(app: QApplication):
+    """Return a listening server, or None if another instance was told to show itself."""
+    probe = QLocalSocket()
+    probe.connectToServer(APP_ID)
+    if probe.waitForConnected(300):
+        probe.write(b"activate\n")
+        probe.flush()
+        probe.waitForBytesWritten(300)
+        probe.disconnectFromServer()
+        return None
+    QLocalServer.removeServer(APP_ID)  # stale socket from a crash
+    server = QLocalServer(app)
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    server.listen(APP_ID)
+    return server
+
+
+def _self_test(ctrl: "Controller") -> int:
+    """Construct-and-exercise check used by CI (no input is sent)."""
+    from .core import keys
+
+    problems = []
+    for code in (1, 28, 30, 57, 59, 87, 88, 96, 97, 100, 102, 103, 105, 106, 108, 110, 111, 125, 183):
+        mapped = keys.to_windows_scan(code)
+        if mapped is None or keys.from_windows_scan(mapped[0], mapped[1], 0) != code:
+            problems.append(f"scan code round trip failed for {code}")
+    if not ctrl.hotkeys.register():
+        problems.append(f"hotkeys: {ctrl.hotkeys.error}")
+    ctrl.hotkeys.unregister()
+    if ctrl.recorder.available():
+        try:
+            ctrl.recorder.start(keys=True, mouse=True)
+            time.sleep(0.2)
+            ctrl.recorder.stop()
+        except PermissionError as ex:
+            problems.append(f"recorder: {ex}")
+    from PyQt6.QtGui import QImageReader
+
+    if b"svg" not in [bytes(f) for f in QImageReader.supportedImageFormats()]:
+        problems.append("Qt can't load SVG images (icons would be missing)")
+    if not ctrl.inj.ready:
+        problems.append(f"injector: {ctrl.inj.error}")
+    ctrl.inj.prepare()
+    ctrl.win.show()
+    for page in ("macros", "settings", "clicker"):
+        ctrl.win.set_page(page)
+        QApplication.processEvents()
+    for line in problems:
+        print("FAIL", line)
+    print("self-test", "failed" if problems else "passed", f"({backend.NAME})")
+    ctrl.quit()
+    return 1 if problems else 0
+
+
 def main() -> int:
     QApplication.setDesktopFileName(APP_ID)
     app = QApplication(sys.argv)
@@ -554,23 +570,32 @@ def main() -> int:
     app.setApplicationDisplayName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
 
-    bus = QDBusConnection.sessionBus()
-    if not bus.registerService(APP_ID):
-        try:
-            call(APP_ID, "/app", APP_ID, "activate")
-        except DBusError:
-            pass
-        return 0
+    self_test = "--self-test" in sys.argv
+    server = None
+    if not self_test:
+        server = _single_instance(app)
+        if server is None:
+            return 0
+    backend.init()
 
     icon = QIcon.fromTheme(APP_ID)
     if icon.isNull():
         icon = QIcon(str(RES_DIR / "icons" / f"{APP_ID}.svg"))
+        icon.addFile(str(RES_DIR / "icons" / "app-256.png"))
     app.setWindowIcon(icon)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
 
     ctrl = Controller(app)
-    bus.registerObject("/app", _AppAdaptor(ctrl), QDBusConnection.RegisterOption.ExportAllSlots)
+    if self_test:
+        return _self_test(ctrl)
+
+    def on_connection():
+        sock = server.nextPendingConnection()
+        sock.readyRead.connect(lambda: ctrl.show_window(activate=True) if b"activate" in bytes(sock.readAll()) else None)
+        sock.disconnected.connect(sock.deleteLater)
+
+    server.newConnection.connect(on_connection)
     signal.signal(signal.SIGINT, lambda *_: ctrl.quit())
     signal.signal(signal.SIGTERM, lambda *_: ctrl.quit())
     QTimer(app, interval=300, timeout=lambda: None).start()  # let Python see signals

@@ -33,7 +33,7 @@ mkdir -p "$bin_dir" "$apps_dir" "$icon_dir"
 chmod +x "$repo/bin/autoclicker"
 ln -sf "$repo/bin/autoclicker" "$bin_dir/autoclicker"
 install -m644 "$repo/autoclicker/resources/icons/$APP_ID.svg" "$icon_dir/$APP_ID.svg"
-sed "s|@EXEC@|$bin_dir/autoclicker|" "$repo/packaging/$APP_ID.desktop" > "$apps_dir/$APP_ID.desktop"
+sed "s|@EXEC@|$bin_dir/autoclicker|" "$repo/packaging/linux/$APP_ID.desktop" > "$apps_dir/$APP_ID.desktop"
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
 
 echo "Installed. Start it from the app menu or run: autoclicker"

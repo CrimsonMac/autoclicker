@@ -1,4 +1,4 @@
-"""Persistent settings, stored as JSON in ~/.config/autoclicker/config.json."""
+"""Persistent settings, stored as JSON in the config directory (see paths.py)."""
 
 import copy
 import json
@@ -30,6 +30,7 @@ DEFAULTS = {
         "record_path": True,
         "record_keys": True,
     },
+    "hotkeys": {},
     "last_macro": None,
     "page": "clicker",
 }
@@ -39,7 +40,8 @@ def _merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = _merge(out[key], value)
+            # An empty default dict is free-form (e.g. hotkeys): keep it all.
+            out[key] = _merge(out[key], value) if out[key] else dict(value)
         elif key in out:
             out[key] = value
     return out

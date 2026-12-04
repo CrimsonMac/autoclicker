@@ -19,77 +19,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.inject import key_name
-from ..core.macro import Macro, MacroStore, unique_name
+from ..core.macro import Macro, MacroStore, fmt_ms, group_rows, unique_name
 from .widgets import Card, KeyCapture, TimeFields, dspin, label, row, spin
-
-BUTTON_LABEL = {"left": "Left", "right": "Right", "middle": "Middle", "back": "Back", "forward": "Forward"}
-
-
-def _fmt_ms(ms: int) -> str:
-    if ms < 1000:
-        return f"{ms} ms"
-    s = ms / 1000
-    if s < 60:
-        return f"{s:.2f} s".replace(".00 s", " s")
-    m, s = divmod(int(round(s)), 60)
-    return f"{m}m {s:02d}s"
-
-
-def group_rows(steps: list[dict]) -> list[tuple[int, int, str, str]]:
-    """Collapse raw steps into readable rows: (first, last, action, detail)."""
-    rows, i, n = [], 0, len(steps)
-    while i < n:
-        s, j = steps[i], i
-        kind = s["type"]
-        if kind == "move":
-            while j + 1 < n and steps[j + 1]["type"] == "move":
-                j += 1
-            last = steps[j]
-            if j > i:
-                took = sum(int(steps[k].get("delay", 0)) for k in range(i + 1, j + 1))
-                rows.append((i, j, "Mouse path", f"{j - i + 1} points → {last['x']}, {last['y']}  ·  {_fmt_ms(took)}"))
-            else:
-                rows.append((i, j, "Move to", f"{s['x']}, {s['y']}"))
-        elif kind == "button":
-            name = BUTTON_LABEL.get(s["button"], s["button"])
-            nxt = steps[i + 1] if i + 1 < n else None
-            if s["down"] and nxt and nxt["type"] == "button" and nxt["button"] == s["button"] and not nxt["down"]:
-                j = i + 1
-                rows.append((i, j, f"{name} click", f"held {_fmt_ms(int(nxt.get('delay', 0)))}"))
-            else:
-                rows.append((i, j, f"{name} {'press' if s['down'] else 'release'}", "hold / drag" if s["down"] else ""))
-        elif kind == "key":
-            nxt = steps[i + 1] if i + 1 < n else None
-            if s["down"] and nxt and nxt["type"] == "key" and nxt["code"] == s["code"] and not nxt["down"]:
-                j = i + 1
-                rows.append((i, j, f"Press {key_name(s['code'])}", f"held {_fmt_ms(int(nxt.get('delay', 0)))}"))
-            else:
-                rows.append((i, j, f"{key_name(s['code'])} {'down' if s['down'] else 'up'}", ""))
-        elif kind == "scroll":
-            total_y, total_x = int(s.get("dy", 0)), int(s.get("dx", 0))
-            while (
-                j + 1 < n and steps[j + 1]["type"] == "scroll" and int(steps[j + 1].get("delay", 0)) < 250
-                and (int(steps[j + 1].get("dy", 0)) > 0) == (total_y > 0)
-            ):
-                j += 1
-                total_y += int(steps[j].get("dy", 0))
-                total_x += int(steps[j].get("dx", 0))
-            if total_y:
-                rows.append((i, j, f"Scroll {'up' if total_y > 0 else 'down'}", f"{abs(total_y) / 120:g} notches"))
-            else:
-                rows.append((i, j, f"Scroll {'right' if total_x > 0 else 'left'}", f"{abs(total_x) / 120:g} notches"))
-        elif kind == "click":
-            name = BUTTON_LABEL.get(s.get("button", "left"), "Left")
-            where = f"at {s['x']}, {s['y']}" if s.get("x") is not None else "at cursor"
-            rows.append((i, j, f"{name} {'double-click' if int(s.get('count', 1)) == 2 else 'click'}", where))
-        elif kind == "tap":
-            rows.append((i, j, f"Press {key_name(s['code'])}", ""))
-        else:
-            rows.append((i, j, "Wait", ""))
-        i = j + 1
-    return rows
-
 
 class KeyDialog(QDialog):
     def __init__(self, parent=None, on_capture=None):
@@ -310,7 +241,8 @@ class MacroPage(QWidget):
         m = self.current()
         if not m:
             return
-        if QMessageBox.question(self, "Delete macro", f"Delete “{m.name}”? This can't be undone.") != QMessageBox.StandardButton.Yes:
+        answer = QMessageBox.question(self, "Delete macro", f"Delete “{m.name}”? This can't be undone.")
+        if answer != QMessageBox.StandardButton.Yes:
             return
         self.store.delete(m)
         self.macros.remove(m)
@@ -328,13 +260,13 @@ class MacroPage(QWidget):
         self._rows = group_rows(m.steps)
         items = []
         for first, last, action, detail in self._rows:
-            item = QTreeWidgetItem([_fmt_ms(int(m.steps[first].get("delay", 0))), action, detail])
+            item = QTreeWidgetItem([fmt_ms(int(m.steps[first].get("delay", 0))), action, detail])
             item.setData(0, Qt.ItemDataRole.UserRole, (first, last))
             item.setForeground(0, Qt.GlobalColor.gray)
             items.append(item)
         self.tree.addTopLevelItems(items)
         total = m.duration_ms()
-        self.summary.setText(f"{len(self._rows)} actions  ·  {_fmt_ms(total)} per run" if m.steps else "empty")
+        self.summary.setText(f"{len(self._rows)} actions  ·  {fmt_ms(total)} per run" if m.steps else "empty")
 
     def set_steps(self, steps: list[dict]) -> None:
         m = self.current()

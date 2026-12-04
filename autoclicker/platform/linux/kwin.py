@@ -5,14 +5,16 @@ can. While tracking is active, a tiny script pushes every cursor move to this
 process over D-Bus. Nothing runs while tracking is off.
 """
 
+from pathlib import Path
+
 from PyQt6.QtCore import QObject, pyqtClassInfo, pyqtSignal, pyqtSlot
 from PyQt6.QtDBus import QDBusConnection
 
-from .. import APP_ID
-from ..paths import RES_DIR
+from ... import APP_ID
 from .dbus import DBusError, call
 
 SCRIPT_NAME = "autoclicker-cursor"
+SCRIPT_FILE = str(Path(__file__).resolve().parent / "cursor.js")
 OBJECT_PATH = "/cursor"
 INTERFACE = APP_ID + ".Cursor"
 
@@ -62,10 +64,10 @@ class CursorTracker(QObject):
         if self._users > 1:
             return True
         try:
-            script_id = self._scripting("loadScript", str(RES_DIR / "kwin" / "cursor.js"), SCRIPT_NAME)[0]
+            script_id = self._scripting("loadScript", SCRIPT_FILE, SCRIPT_NAME)[0]
             if script_id < 0:
                 self._unload()
-                script_id = self._scripting("loadScript", str(RES_DIR / "kwin" / "cursor.js"), SCRIPT_NAME)[0]
+                script_id = self._scripting("loadScript", SCRIPT_FILE, SCRIPT_NAME)[0]
             call("org.kde.KWin", f"/Scripting/Script{script_id}", "org.kde.kwin.Script", "run")
             self.error = None
             return True

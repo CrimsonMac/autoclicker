@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..paths import MACRO_DIR
+from .keys import key_name
 
 DEFAULT_PLAYBACK = {
     "repeat": 1,
@@ -169,3 +170,72 @@ def build_steps(events: list[tuple], start: float, record_path: bool = True, cut
         elif kind == "key":
             steps.append({"type": "key", "delay": delay, "code": ev[2], "down": ev[3]})
     return steps
+
+
+# --- display ---------------------------------------------------------------
+BUTTON_LABEL = {"left": "Left", "right": "Right", "middle": "Middle", "back": "Back", "forward": "Forward"}
+
+
+def fmt_ms(ms: int) -> str:
+    if ms < 1000:
+        return f"{ms} ms"
+    s = ms / 1000
+    if s < 60:
+        return f"{s:.2f} s".replace(".00 s", " s")
+    m, s = divmod(int(round(s)), 60)
+    return f"{m}m {s:02d}s"
+
+
+def group_rows(steps: list[dict]) -> list[tuple[int, int, str, str]]:
+    """Collapse raw steps into readable rows: (first, last, action, detail)."""
+    rows, i, n = [], 0, len(steps)
+    while i < n:
+        s, j = steps[i], i
+        kind = s["type"]
+        if kind == "move":
+            while j + 1 < n and steps[j + 1]["type"] == "move":
+                j += 1
+            last = steps[j]
+            if j > i:
+                took = sum(int(steps[k].get("delay", 0)) for k in range(i + 1, j + 1))
+                rows.append((i, j, "Mouse path", f"{j - i + 1} points → {last['x']}, {last['y']}  ·  {fmt_ms(took)}"))
+            else:
+                rows.append((i, j, "Move to", f"{s['x']}, {s['y']}"))
+        elif kind == "button":
+            name = BUTTON_LABEL.get(s["button"], s["button"])
+            nxt = steps[i + 1] if i + 1 < n else None
+            if s["down"] and nxt and nxt["type"] == "button" and nxt["button"] == s["button"] and not nxt["down"]:
+                j = i + 1
+                rows.append((i, j, f"{name} click", f"held {fmt_ms(int(nxt.get('delay', 0)))}"))
+            else:
+                rows.append((i, j, f"{name} {'press' if s['down'] else 'release'}", "hold / drag" if s["down"] else ""))
+        elif kind == "key":
+            nxt = steps[i + 1] if i + 1 < n else None
+            if s["down"] and nxt and nxt["type"] == "key" and nxt["code"] == s["code"] and not nxt["down"]:
+                j = i + 1
+                rows.append((i, j, f"Press {key_name(s['code'])}", f"held {fmt_ms(int(nxt.get('delay', 0)))}"))
+            else:
+                rows.append((i, j, f"{key_name(s['code'])} {'down' if s['down'] else 'up'}", ""))
+        elif kind == "scroll":
+            total_y, total_x = int(s.get("dy", 0)), int(s.get("dx", 0))
+            while (
+                j + 1 < n and steps[j + 1]["type"] == "scroll" and int(steps[j + 1].get("delay", 0)) < 250
+                and (int(steps[j + 1].get("dy", 0)) > 0) == (total_y > 0)
+            ):
+                j += 1
+                total_y += int(steps[j].get("dy", 0))
+                total_x += int(steps[j].get("dx", 0))
+            if total_y:
+                rows.append((i, j, f"Scroll {'up' if total_y > 0 else 'down'}", f"{abs(total_y) / 120:g} notches"))
+            else:
+                rows.append((i, j, f"Scroll {'right' if total_x > 0 else 'left'}", f"{abs(total_x) / 120:g} notches"))
+        elif kind == "click":
+            name = BUTTON_LABEL.get(s.get("button", "left"), "Left")
+            where = f"at {s['x']}, {s['y']}" if s.get("x") is not None else "at cursor"
+            rows.append((i, j, f"{name} {'double-click' if int(s.get('count', 1)) == 2 else 'click'}", where))
+        elif kind == "tap":
+            rows.append((i, j, f"Press {key_name(s['code'])}", ""))
+        else:
+            rows.append((i, j, "Wait", ""))
+        i = j + 1
+    return rows

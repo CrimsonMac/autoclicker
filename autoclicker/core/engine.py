@@ -6,7 +6,6 @@ import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from .inject import Injector
 
 
 class Engine(QObject):
@@ -15,7 +14,7 @@ class Engine(QObject):
     progress = pyqtSignal(dict)
     finished = pyqtSignal(str, str)      # mode, reason
 
-    def __init__(self, injector: Injector, parent=None):
+    def __init__(self, injector, parent=None):
         super().__init__(parent)
         self.inj = injector
         self._thread: threading.Thread | None = None
@@ -63,13 +62,20 @@ class Engine(QObject):
             self.finished.emit(mode, reason)
 
     def _sleep_until(self, target: float) -> bool:
-        """Sleep until a monotonic deadline; False if stopped."""
+        """Sleep until a monotonic deadline; False if stopped.
+
+        Long waits wake up on stop; the last few milliseconds use time.sleep,
+        which is precise on Windows too (Event.wait isn't).
+        """
         while True:
             left = target - time.monotonic()
             if left <= 0:
                 return not self._stop.is_set()
-            if self._stop.wait(min(left, 0.25)):
-                return False
+            if left > 0.03:
+                if self._stop.wait(min(left - 0.02, 0.25)):
+                    return False
+            else:
+                time.sleep(left)
 
     # --- clicker -------------------------------------------------------
     def _run_clicker(self, c: dict) -> str:

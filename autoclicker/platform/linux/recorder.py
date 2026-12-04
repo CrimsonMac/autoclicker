@@ -1,7 +1,7 @@
-"""Macro recording from the real keyboard and mouse (/dev/input/event*).
+"""Linux: macro recording from the real keyboard and mouse (/dev/input/event*).
 
-Buttons, wheel and keys come straight from the kernel devices; the cursor
-position comes from KWin (see kwin.py) and is fed in with add_move().
+Buttons, wheel and keys come straight from the kernel devices. Wayland doesn't
+tell clients where the cursor is, so its position comes from KWin (kwin.py).
 """
 
 import glob
@@ -14,6 +14,7 @@ from evdev import InputDevice
 from evdev import ecodes as e
 
 from .inject import BUTTON_BY_CODE, DEVICE_PREFIX
+from .kwin import CursorTracker
 
 
 def event_nodes() -> list[str]:
@@ -33,14 +34,20 @@ class Recorder:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._offset = 0.0
+        self.cursor = CursorTracker()
+        self.cursor.moved.connect(self.add_move)
         self.ignore_keys: set[int] = set()
         self.keys = True
         self.mouse = True
         self.started_at = 0.0
+        self.warning: str | None = None
 
     @property
     def active(self) -> bool:
         return self._thread is not None
+
+    def available(self) -> bool:
+        return can_record()
 
     def start(self, keys: bool = True, mouse: bool = True) -> None:
         if self.active:
@@ -72,6 +79,9 @@ class Recorder:
         self.started_at = time.monotonic()
         self._thread = threading.Thread(target=self._loop, name="recorder", daemon=True)
         self._thread.start()
+        self.warning = None
+        if mouse and not self.cursor.start():
+            self.warning = "Cursor positions are unavailable; clicks will replay wherever the cursor is."
 
     def _add(self, *event) -> None:
         with self._lock:
@@ -123,6 +133,7 @@ class Recorder:
         self._stop.set()
         self._thread.join(1.0)
         self._thread = None
+        self.cursor.stop()
         for dev, _ in self._devices:
             try:
                 dev.close()
@@ -133,3 +144,7 @@ class Recorder:
             events = sorted(self._events, key=lambda ev: ev[0])
             self._events = []
         return events
+
+    def shutdown(self) -> None:
+        self.stop()
+        self.cursor.shutdown()

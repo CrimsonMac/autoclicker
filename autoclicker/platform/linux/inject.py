@@ -1,4 +1,4 @@
-"""Virtual pointer and keyboard on /dev/uinput.
+"""Linux: virtual pointer and keyboard on /dev/uinput.
 
 The pointer reports absolute coordinates, which the compositor maps onto the
 whole desktop (all monitors, logical pixels). That makes "click at x, y" exact
@@ -34,18 +34,6 @@ class _UInput(UInput):
 
     def _find_device(self, fd):
         return None
-
-
-def key_name(code) -> str:
-    if code is None:
-        return "Not set"
-    name = e.KEY.get(int(code))
-    if isinstance(name, (list, tuple)):
-        name = name[0]
-    if not name:
-        return f"Key {code}"
-    name = name.removeprefix("KEY_")
-    return name if len(name) <= 3 else name.replace("_", " ").title()
 
 
 class Injector:
@@ -97,6 +85,17 @@ class Injector:
 
     def set_layout(self, x: int, y: int, w: int, h: int) -> None:
         self._layout = (x, y, max(w, 1), max(h, 1))
+
+    def prepare(self) -> None:
+        """Map the absolute axes onto the current desktop (all screens, logical pixels)."""
+        from PyQt6.QtCore import QRect
+        from PyQt6.QtGui import QGuiApplication
+
+        rect = QRect()
+        for screen in QGuiApplication.screens():
+            rect = rect.united(screen.geometry())
+        if rect.isValid():
+            self.set_layout(rect.x(), rect.y(), rect.width(), rect.height())
 
     # --- pointer -------------------------------------------------------
     def move(self, x: float, y: float) -> None:

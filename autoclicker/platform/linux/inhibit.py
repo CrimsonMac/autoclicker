@@ -1,6 +1,6 @@
 """Keep the session awake and unlocked while something is running."""
 
-from .. import APP_NAME
+from ... import APP_NAME
 from .dbus import DBusError, call, uint
 
 _TARGETS = [

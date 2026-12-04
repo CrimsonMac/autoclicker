@@ -3,7 +3,8 @@ from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QKeySequenceEdit, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .. import __version__
-from ..core.hotkeys import ACTIONS
+from ..core.actions import ACTIONS
+from ..platform import backend
 from .theme import OK, WARN
 from .widgets import Card, label, row, spin
 
@@ -75,7 +76,7 @@ class SettingsPage(QWidget):
         lay.setSpacing(12)
 
         card = Card("Hotkeys")
-        card.body.addWidget(label("Work everywhere, even in games. Also listed in System Settings → Shortcuts.", "hint"))
+        card.body.addWidget(label(backend.HOTKEY_HINT, "hint"))
         self.hotkeys: dict[str, HotkeyEdit] = {}
         for name, (title, _) in ACTIONS.items():
             edit = HotkeyEdit(block_shortcuts)
@@ -89,8 +90,10 @@ class SettingsPage(QWidget):
         self.start_delay.setToolTip("Countdown when you start with the on-screen button, so you can move the cursor first.")
         card.body.addLayout(row("Start delay (button)", self.start_delay, caption_width=190))
         self.hotkey_delay = spin(0, 3600, suffix=" s", special="none", width=90)
-        self.hotkey_delay.setToolTip("Wait this long after the clicker or play hotkey before starting, e.g. to turn the screens off first. "
-                                     "Press the hotkey again to cancel. Recording always starts immediately.")
+        self.hotkey_delay.setToolTip(
+            "Wait this long after the clicker or play hotkey before starting, e.g. to turn the screens off first. "
+            "Press the hotkey again to cancel. Recording always starts immediately."
+        )
         card.body.addLayout(row("Start delay (hotkey)", self.hotkey_delay, caption_width=190))
         self.hold = spin(1, 1000, suffix=" ms", width=90)
         self.hold.setToolTip("How long each click or key press is held down. Raise it if a game misses clicks.")
@@ -100,18 +103,18 @@ class SettingsPage(QWidget):
         card.body.addWidget(self.keep_awake)
         card.body.addWidget(self.minimize)
         lay.addWidget(card)
-        for sig in (self.start_delay.valueChanged, self.hotkey_delay.valueChanged, self.hold.valueChanged, self.keep_awake.toggled, self.minimize.toggled):
+        for sig in (
+            self.start_delay.valueChanged,
+            self.hotkey_delay.valueChanged,
+            self.hold.valueChanged,
+            self.keep_awake.toggled,
+            self.minimize.toggled,
+        ):
             sig.connect(self.behaviour_changed)
 
         card = Card("Access")
-        self.st_input = StatusRow("Clicking and typing")
-        self.st_record = StatusRow("Recording macros")
-        self.st_record.action.setText("Allow…")
-        self.st_record.action.clicked.connect(self.grant_requested)
-        self.st_hotkeys = StatusRow("Global hotkeys")
-        self.st_cursor = StatusRow("Cursor position (KWin)")
-        for w in (self.st_input, self.st_record, self.st_hotkeys, self.st_cursor):
-            card.body.addWidget(w)
+        self._access_card = card
+        self._access_rows: list[StatusRow] = []
         lay.addWidget(card)
 
         lay.addWidget(label(f"Autoclicker {__version__}", "caption"))
@@ -136,6 +139,21 @@ class SettingsPage(QWidget):
             "keep_awake": self.keep_awake.isChecked(),
             "minimize_on_start": self.minimize.isChecked(),
         }
+
+    def set_access(self, rows: list[dict]) -> None:
+        while len(self._access_rows) < len(rows):
+            row_widget = StatusRow("")
+            row_widget.action.clicked.connect(self.grant_requested)
+            self._access_card.body.addWidget(row_widget)
+            self._access_rows.append(row_widget)
+        for widget, info in zip(self._access_rows, rows):
+            widget.title.setText(info["title"])
+            widget.set_state(info["ok"], info["detail"])
+            widget.action.setVisible(bool(info.get("action")))
+            if info.get("action"):
+                widget.action.setText(info["action"])
+        for widget in self._access_rows[len(rows):]:
+            widget.hide()
 
     def set_hotkeys(self, keys: dict[str, int]) -> None:
         for name, edit in self.hotkeys.items():

@@ -4,6 +4,7 @@ from PyQt6.QtCore import QObject, QPoint, QRect, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
 
+from ..platform import backend
 from .theme import ACCENT
 
 
@@ -22,6 +23,10 @@ class _Overlay(QWidget):
         self.setGeometry(self._screen_geo)
 
     def global_pos(self, local: QPoint) -> QPoint:
+        """Desktop position in the backend's coordinates (physical pixels on Windows)."""
+        native = backend.cursor_pos()
+        if native is not None:
+            return QPoint(*native)
         return self._screen_geo.topLeft() + local
 
     def paintEvent(self, _event):  # noqa: N802

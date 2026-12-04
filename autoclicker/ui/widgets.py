@@ -15,7 +15,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.inject import key_name
+from ..core.keys import key_name
+from ..platform import backend
 
 
 def label(text: str, role: str | None = None) -> QLabel:
@@ -53,7 +54,9 @@ class OptionalSpin(QSpinBox):
         return self.specialValueText() if self._is_blank(text) else super().fixup(text)
 
 
-def spin(minimum=0, maximum=999, *, special: str | None = None, suffix: str = "", prefix: str = "", width: int | None = None) -> QSpinBox:
+def spin(
+    minimum=0, maximum=999, *, special: str | None = None, suffix: str = "", prefix: str = "", width: int | None = None
+) -> QSpinBox:
     box = OptionalSpin() if special is not None else QSpinBox()
     box.setRange(minimum, maximum)
     box.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
@@ -70,7 +73,17 @@ def spin(minimum=0, maximum=999, *, special: str | None = None, suffix: str = ""
     return box
 
 
-def dspin(minimum=0.0, maximum=999.0, decimals=2, step=0.1, *, suffix: str = "", prefix: str = "", special: str | None = None, width: int | None = None) -> QDoubleSpinBox:
+def dspin(
+    minimum=0.0,
+    maximum=999.0,
+    decimals=2,
+    step=0.1,
+    *,
+    suffix: str = "",
+    prefix: str = "",
+    special: str | None = None,
+    width: int | None = None,
+) -> QDoubleSpinBox:
     box = QDoubleSpinBox()
     box.setRange(minimum, maximum)
     box.setDecimals(decimals)
@@ -247,8 +260,8 @@ class KeyCapture(QPushButton):
     def keyPressEvent(self, event):  # noqa: N802
         if not self._active:
             return super().keyPressEvent(event)
-        code = event.nativeScanCode() - 8  # XKB keycode -> evdev
-        if code > 0:
+        code = backend.scan_to_code(event.nativeScanCode())
+        if code:
             self._code = code
             self.key_changed.emit(code)
         self._end()

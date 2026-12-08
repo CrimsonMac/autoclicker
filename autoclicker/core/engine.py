@@ -130,7 +130,7 @@ class Engine(QObject):
         sched = start
         while True:
             for index, step in enumerate(steps):
-                delay = int(step.get("delay", 0)) / 1000
+                delay = float(step.get("delay", 0)) / 1000
                 if jitter and step["type"] != "move" and delay > 0:
                     delay = max(0.0, delay + random.uniform(-jitter, jitter))
                 sched += delay / speed

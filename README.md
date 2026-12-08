@@ -20,6 +20,7 @@ It is made to run unattended: global hotkeys start and stop everything, it keeps
 - **Where to click.** At the cursor, or at a fixed point picked on screen with a crosshair on every monitor, with an optional random spread around it.
 - **When to stop.** After a run time or a number of clicks, or never. An empty box means no limit.
 - **Macros.** Records the mouse (the movement path, clicks, drags and scrolling) and the keyboard together, then replays them exactly. Recording the path and the keyboard can each be turned off.
+- **Macros that run macros.** A macro can run other macros as steps, each with its own repeat count, speed and wait before it, for example a shop macro, then a rebirth macro at 1.3× speed, repeated until stopped. Renaming a macro keeps the macros that run it working.
 - **Macro editor.** Change waits, reorder or delete steps, and add clicks, moves, scrolls, key presses and waits by hand. Playback can repeat a set number of times or forever, stop after a run time, run faster or slower, randomise waits and pause between runs.
 - **Global hotkeys.** F6 starts and stops the clicker, F7 records, F8 plays the macro. They work in other programs and in games, and can be changed in Settings.
 - **Unattended.** Keeps the PC awake while running, waits a few seconds before starting from the window (adjustable, also for hotkeys), hides the window during a run and lives in the tray.
@@ -68,6 +69,8 @@ Read access to input devices means any program you run can read your keyboard. I
 **Recording a macro.** Press F7 (or **Record** on the Macros page), do what you want recorded, and press F7 again to stop. Stopping with the window's button works too; the clicks you used to get back to the window are left out. Each recording is saved straight away.
 
 **Playing a macro.** Choose the macro and press **Play** or F8. Set the repeat count, run time, speed and pause between runs under **Playback**. A macro can be edited step by step on the same page.
+
+**Combining macros.** Make a new macro and use **Add step → Run another macro…** for each part, in order. Each step has its own number of times, speed and wait before it; double-click the step to change them. The speed of the macro you play applies on top, so a part at 1.3× in a macro playing at 2× runs at 2.6×. Steps of your own (clicks, waits, keys) can go between the parts. A macro can't run itself, directly or through another macro.
 
 **Running overnight.** Start with the hotkey and leave the PC. Autoclicker keeps it awake for as long as it runs. Turning the monitors off doesn't stop it. Press the hotkey again to stop, or let the run time end it.
 

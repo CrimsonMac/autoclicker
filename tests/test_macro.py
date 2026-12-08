@@ -2,7 +2,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from autoclicker.core.macro import Macro, MacroStore, build_steps, fmt_ms, group_rows, unique_name
+import json
+
+from autoclicker.core.macro import (
+    Macro,
+    MacroError,
+    MacroStore,
+    build_steps,
+    expand,
+    fmt_ms,
+    group_rows,
+    unique_name,
+    uses,
+)
 
 
 class BuildSteps(unittest.TestCase):
@@ -44,6 +56,58 @@ class BuildSteps(unittest.TestCase):
         self.assertEqual([s["type"] for s in build_steps(events, 0.0)], ["scroll"])
 
 
+def _call(target, delay=0, repeat=1, speed=1.0):
+    return {"type": "macro", "delay": delay, "id": target.id, "repeat": repeat, "speed": speed}
+
+
+class Chains(unittest.TestCase):
+    def setUp(self):
+        self.shop = Macro("Shop", [{"type": "click", "delay": 100, "button": "left"}, {"type": "wait", "delay": 300}])
+        self.rebirth = Macro("Rebirth", [{"type": "tap", "delay": 260, "code": 30}])
+        self.all = {m.id: m for m in (self.shop, self.rebirth)}
+
+    def lookup(self, macro_id):
+        return self.all.get(macro_id)
+
+    def test_speeds_and_wait_before(self):
+        chain = [_call(self.shop, delay=1000), _call(self.rebirth, speed=1.3)]
+        steps = expand(chain, self.lookup)
+        self.assertEqual([s["type"] for s in steps], ["click", "wait", "tap"])
+        self.assertEqual(steps[0]["delay"], 1100)  # wait before + the shop's first delay
+        self.assertEqual(steps[1]["delay"], 300)
+        self.assertAlmostEqual(steps[2]["delay"], 200)  # 260 ms at 1.3x
+
+    def test_repeat_and_nesting(self):
+        inner = Macro("Inner", [_call(self.shop, repeat=2, speed=2.0)])
+        self.all[inner.id] = inner
+        steps = expand([_call(inner, speed=0.5, delay=50)], self.lookup)
+        # Speeds multiply (2.0 * 0.5 = 1.0), the outer wait comes first only once.
+        self.assertEqual([s["delay"] for s in steps], [150, 300, 100, 300])
+
+    def test_source_steps_unchanged(self):
+        expand([_call(self.shop, repeat=3, speed=2.0)], self.lookup)
+        self.assertEqual(self.shop.steps[0]["delay"], 100)
+
+    def test_empty_macro_keeps_its_wait(self):
+        empty = Macro("Empty")
+        self.all[empty.id] = empty
+        self.assertEqual(expand([_call(empty, delay=500)], self.lookup), [{"type": "wait", "delay": 500}])
+
+    def test_loop_and_missing(self):
+        self.shop.steps.append(_call(self.rebirth))
+        self.rebirth.steps.append(_call(self.shop))
+        with self.assertRaises(MacroError):
+            expand([_call(self.shop)], self.lookup)
+        self.assertTrue(uses(self.rebirth, self.rebirth.id, self.lookup))
+        with self.assertRaises(MacroError):
+            expand([{"type": "macro", "id": "gone"}], self.lookup)
+
+    def test_group_rows_names(self):
+        rows = group_rows([_call(self.shop, repeat=2, speed=1.3)], {self.shop.id: "Shop"})
+        self.assertEqual(rows[0][2:], ("Run “Shop”", "2×  ·  speed 1.3×"))
+        self.assertEqual(group_rows([{"type": "macro", "id": "x"}])[0][2], "Run a deleted macro")
+
+
 class Display(unittest.TestCase):
     def test_fmt_ms(self):
         self.assertEqual(fmt_ms(250), "250 ms")
@@ -80,6 +144,12 @@ class Store(unittest.TestCase):
             self.assertEqual(loaded[0].duration_ms(), 100)
             store.delete(loaded[0])
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_old_files_get_a_stable_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "old.json").write_text(json.dumps({"name": "Old", "steps": []}))
+            first = MacroStore(Path(tmp)).load_all()[0].id
+            self.assertEqual(MacroStore(Path(tmp)).load_all()[0].id, first)
 
     def test_unique_name(self):
         self.assertEqual(unique_name(["Macro"], "Macro"), "Macro 2")

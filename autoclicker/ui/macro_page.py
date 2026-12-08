@@ -19,8 +19,63 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.macro import Macro, MacroStore, fmt_ms, group_rows, unique_name
+from ..core.macro import Macro, MacroError, MacroStore, expand, fmt_ms, group_rows, unique_name, uses
 from .widgets import Card, KeyCapture, TimeFields, dspin, label, row, spin
+
+
+class MacroCallDialog(QDialog):
+    """Pick a macro to run as a step, with its own repeat count, speed and wait."""
+
+    def __init__(self, choices: list[Macro], step: dict | None = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Run another macro")
+        self._choices = choices
+        step = step or {}
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        lay.addWidget(label("Runs the steps of another macro here, as if they were part of this one.", "muted"))
+        self.macro = QComboBox()
+        self.macro.setMinimumWidth(220)
+        for m in choices:
+            self.macro.addItem(m.name, m.id)
+        idx = self.macro.findData(step.get("id"))
+        self.macro.setCurrentIndex(max(idx, 0))
+        lay.addLayout(row("Macro", self.macro, caption_width=110))
+        self.repeat = spin(1, 99_999, suffix=" ×", width=96)
+        self.repeat.setValue(int(step.get("repeat", 1)))
+        lay.addLayout(row("Times", self.repeat, caption_width=110))
+        self.speed = dspin(0.1, 10.0, decimals=2, step=0.1, suffix=" ×", width=96)
+        self.speed.setToolTip("Speed of this macro here. The playing macro's own speed is applied on top.")
+        lay.addLayout(row("Speed", self.speed, caption_width=110))
+        self.delay = spin(0, 86_400_000, suffix=" ms", width=120)
+        self.delay.setValue(int(step.get("delay", 0)))
+        self.delay.setToolTip("Wait this long before it starts.")
+        lay.addLayout(row("Wait before", self.delay, caption_width=110))
+        if "speed" in step:
+            self.speed.setValue(float(step["speed"]))
+        else:
+            self._default_speed()
+            self.macro.currentIndexChanged.connect(self._default_speed)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(choices))
+        lay.addWidget(buttons)
+
+    def _default_speed(self, *_):
+        idx = self.macro.currentIndex()
+        if 0 <= idx < len(self._choices):
+            self.speed.setValue(float(self._choices[idx].playback.get("speed", 1.0)))
+
+    def step(self) -> dict:
+        return {
+            "type": "macro",
+            "delay": self.delay.value(),
+            "id": self.macro.currentData(),
+            "repeat": self.repeat.value(),
+            "speed": round(self.speed.value(), 2),
+        }
+
 
 class KeyDialog(QDialog):
     def __init__(self, parent=None, on_capture=None):
@@ -106,7 +161,7 @@ class MacroPage(QWidget):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.tree.itemDoubleClicked.connect(self._edit_delay)
-        self.tree.setToolTip("Double-click a row to change its wait time.")
+        self.tree.setToolTip("Double-click a row to change its wait time, or a “Run” row to change what it runs.")
         card.body.addWidget(self.tree, 1)
 
         tools = QHBoxLayout()
@@ -123,6 +178,8 @@ class MacroPage(QWidget):
         add_menu.addAction("Key press…", self._add_key)
         add_menu.addSeparator()
         add_menu.addAction("Wait…", self._add_wait)
+        add_menu.addSeparator()
+        add_menu.addAction("Run another macro…", self._add_macro_call)
         add.setMenu(add_menu)
         tools.addWidget(add)
         for text, tip, fn in (("↑", "Move up", lambda: self._move(-1)), ("↓", "Move down", lambda: self._move(1)),
@@ -183,6 +240,13 @@ class MacroPage(QWidget):
         self.combo.blockSignals(False)
         self._on_select(idx)
 
+    def lookup(self, macro_id) -> Macro | None:
+        return next((m for m in self.macros if m.id == macro_id), None)
+
+    def playable_steps(self, macro: Macro) -> list[dict]:
+        """The macro's steps with "Run macro" steps expanded. Raises MacroError."""
+        return expand(macro.steps, self.lookup)
+
     def current(self) -> Macro | None:
         idx = self.combo.currentIndex()
         return self.macros[idx] if 0 <= idx < len(self.macros) else None
@@ -241,7 +305,11 @@ class MacroPage(QWidget):
         m = self.current()
         if not m:
             return
-        answer = QMessageBox.question(self, "Delete macro", f"Delete “{m.name}”? This can't be undone.")
+        users = [x.name for x in self.macros if x is not m and uses(x, m.id, self.lookup)]
+        text = f"Delete “{m.name}”? This can't be undone."
+        if users:
+            text += "\n\nIt is run by " + ", ".join(f"“{n}”" for n in users) + ", which won't play until that step is removed."
+        answer = QMessageBox.question(self, "Delete macro", text)
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.store.delete(m)
@@ -257,7 +325,7 @@ class MacroPage(QWidget):
         self.tree.clear()
         if not m:
             return
-        self._rows = group_rows(m.steps)
+        self._rows = group_rows(m.steps, {x.id: x.name for x in self.macros})
         items = []
         for first, last, action, detail in self._rows:
             item = QTreeWidgetItem([fmt_ms(int(m.steps[first].get("delay", 0))), action, detail])
@@ -265,8 +333,11 @@ class MacroPage(QWidget):
             item.setForeground(0, Qt.GlobalColor.gray)
             items.append(item)
         self.tree.addTopLevelItems(items)
-        total = m.duration_ms()
-        self.summary.setText(f"{len(self._rows)} actions  ·  {fmt_ms(total)} per run" if m.steps else "empty")
+        try:
+            per_run = fmt_ms(round(sum(s["delay"] for s in self.playable_steps(m))))
+        except MacroError:
+            per_run = "can't play"
+        self.summary.setText(f"{len(self._rows)} actions  ·  {per_run} per run" if m.steps else "empty")
 
     def set_steps(self, steps: list[dict]) -> None:
         m = self.current()
@@ -319,9 +390,31 @@ class MacroPage(QWidget):
         if ok:
             self._add({"type": "wait"}, delay=ms)
 
+    def _call_choices(self, editing_id=None) -> list[Macro]:
+        """Macros the current one can run without ending up running itself."""
+        m = self.current()
+        return [x for x in self.macros if x is not m and (x.id == editing_id or not uses(x, m.id, self.lookup))]
+
+    def _add_macro_call(self):
+        choices = self._call_choices()
+        if not choices:
+            QMessageBox.information(self, "Run another macro", "Make or record another macro first, then add it here.")
+            return
+        dlg = MacroCallDialog(choices, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            step = dlg.step()
+            self._add(step, delay=step.pop("delay"))
+
     def _edit_delay(self, item: QTreeWidgetItem, _col=0):
         m = self.current()
         first, _ = item.data(0, Qt.ItemDataRole.UserRole)
+        if m.steps[first].get("type") == "macro":
+            dlg = MacroCallDialog(self._call_choices(m.steps[first].get("id")), m.steps[first], self)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                m.steps[first] = dlg.step()
+                self.refresh()
+                self.changed.emit()
+            return
         current = int(m.steps[first].get("delay", 0))
         ms, ok = QInputDialog.getInt(self, "Wait before this step", "Milliseconds:", current, 0, 86_400_000, 10)
         if ok:

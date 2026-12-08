@@ -10,12 +10,14 @@ does one thing:
     key     code, down        press or release a key (evdev code)
     tap     code              press and release a key
     wait                      only the delay
+    macro   id, repeat, speed run another macro (see expand())
 """
 
 import copy
 import json
 import os
 import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +33,15 @@ DEFAULT_PLAYBACK = {
 }
 
 MOVE_SAMPLE_S = 0.010  # keep at most ~100 cursor samples per second
+MAX_EXPANDED_STEPS = 2_000_000  # guards against runaway nesting
+
+
+class MacroError(Exception):
+    """A macro can't be played as it stands (missing or looping sub-macro)."""
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:12]
 
 
 @dataclass
@@ -39,15 +50,22 @@ class Macro:
     steps: list = field(default_factory=list)
     playback: dict = field(default_factory=lambda: copy.deepcopy(DEFAULT_PLAYBACK))
     path: Path | None = None
+    id: str = field(default_factory=new_id)
 
     def to_json(self) -> dict:
-        return {"name": self.name, "version": 1, "playback": self.playback, "steps": self.steps}
+        return {"name": self.name, "id": self.id, "version": 1, "playback": self.playback, "steps": self.steps}
 
     @classmethod
     def from_json(cls, data: dict, path: Path | None = None) -> "Macro":
         playback = copy.deepcopy(DEFAULT_PLAYBACK)
         playback.update(data.get("playback") or {})
-        return cls(name=data.get("name") or "Macro", steps=list(data.get("steps") or []), playback=playback, path=path)
+        return cls(
+            name=data.get("name") or "Macro",
+            steps=list(data.get("steps") or []),
+            playback=playback,
+            path=path,
+            id=str(data.get("id") or new_id()),
+        )
 
     def duration_ms(self) -> int:
         return sum(int(s.get("delay", 0)) for s in self.steps)
@@ -67,9 +85,16 @@ class MacroStore:
         for path in sorted(self.dir.glob("*.json")):
             try:
                 with open(path, encoding="utf-8") as fh:
-                    macros.append(Macro.from_json(json.load(fh), path))
-            except (OSError, ValueError):
+                    data = json.load(fh)
+                macro = Macro.from_json(data, path)
+            except (OSError, ValueError, AttributeError):
                 continue
+            if not data.get("id"):  # older file: store the new id so references stay valid
+                try:
+                    self.save(macro)
+                except OSError:
+                    pass
+            macros.append(macro)
         macros.sort(key=lambda m: m.name.lower())
         return macros
 
@@ -102,6 +127,58 @@ def unique_name(existing: list[str], base: str) -> str:
     while f"{base} {n}".lower() in taken:
         n += 1
     return f"{base} {n}"
+
+
+def uses(macro: Macro, target_id: str, lookup) -> bool:
+    """True if `macro` runs `target_id`, directly or through other macros."""
+    seen, todo = set(), [macro]
+    while todo:
+        m = todo.pop()
+        for s in m.steps:
+            if s.get("type") != "macro":
+                continue
+            ref = s.get("id")
+            if ref == target_id:
+                return True
+            sub = lookup(ref)
+            if sub is not None and sub.id not in seen:
+                seen.add(sub.id)
+                todo.append(sub)
+    return False
+
+
+def expand(steps: list[dict], lookup, factor: float = 1.0, _stack: tuple = ()) -> list[dict]:
+    """Flatten "macro" steps into the steps of the macros they run.
+
+    `lookup(id)` returns a Macro or None. Delays are divided by `factor`, the
+    product of the speeds of the enclosing macro steps; the playing macro's
+    own speed is applied later by the engine. A macro step's own delay is
+    waited before the first step of the macro it runs.
+    """
+    out: list[dict] = []
+    for step in steps:
+        delay = float(step.get("delay", 0)) / factor
+        if step.get("type") != "macro":
+            out.append({**step, "delay": delay})
+        else:
+            sub = lookup(step.get("id"))
+            if sub is None:
+                raise MacroError("A “Run macro” step refers to a macro that no longer exists.")
+            if sub.id in _stack:
+                raise MacroError(f"“{sub.name}” ends up running itself.")
+            speed = max(float(step.get("speed", 1.0)), 0.01)
+            once = expand(sub.steps, lookup, factor * speed, _stack + (sub.id,))
+            for i in range(max(int(step.get("repeat", 1)), 1)):
+                body = [dict(s) for s in once] if i else once
+                if i == 0:
+                    if body:
+                        body[0]["delay"] = body[0]["delay"] + delay
+                    elif delay:
+                        body = [{"type": "wait", "delay": delay}]
+                out.extend(body)
+        if len(out) > MAX_EXPANDED_STEPS:
+            raise MacroError("This macro expands to too many steps. Lower the repeat counts of its “Run macro” steps.")
+    return out
 
 
 def build_steps(events: list[tuple], start: float, record_path: bool = True, cut_at: float | None = None) -> list[dict]:
@@ -186,8 +263,11 @@ def fmt_ms(ms: int) -> str:
     return f"{m}m {s:02d}s"
 
 
-def group_rows(steps: list[dict]) -> list[tuple[int, int, str, str]]:
-    """Collapse raw steps into readable rows: (first, last, action, detail)."""
+def group_rows(steps: list[dict], names: dict | None = None) -> list[tuple[int, int, str, str]]:
+    """Collapse raw steps into readable rows: (first, last, action, detail).
+
+    `names` maps macro ids to names, for "macro" steps.
+    """
     rows, i, n = [], 0, len(steps)
     while i < n:
         s, j = steps[i], i
@@ -235,7 +315,15 @@ def group_rows(steps: list[dict]) -> list[tuple[int, int, str, str]]:
             rows.append((i, j, f"{name} {'double-click' if int(s.get('count', 1)) == 2 else 'click'}", where))
         elif kind == "tap":
             rows.append((i, j, f"Press {key_name(s['code'])}", ""))
+        elif kind == "macro":
+            name = (names or {}).get(s.get("id"))
+            rows.append((i, j, f"Run “{name}”" if name else "Run a deleted macro", macro_call_detail(s)))
         else:
             rows.append((i, j, "Wait", ""))
         i = j + 1
     return rows
+
+
+def macro_call_detail(step: dict) -> str:
+    repeat, speed = max(int(step.get("repeat", 1)), 1), float(step.get("speed", 1.0))
+    return f"{repeat}×  ·  speed {speed:g}×"

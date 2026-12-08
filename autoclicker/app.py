@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_ID, APP_NAME, config
 from .core.engine import Engine
-from .core.macro import MacroStore, build_steps
+from .core.macro import MacroError, MacroStore, build_steps
 from .paths import RES_DIR
 from .platform import backend
 from .ui.picker import Picker
@@ -298,12 +298,19 @@ class Controller(QObject):
             self.win.set_page("macros")
             self.win.set_status("This macro has no steps yet. Record one or add steps.")
             return
+        try:
+            steps = self.win.macros.playable_steps(m)
+        except MacroError as ex:
+            self.show_window()
+            self.win.set_page("macros")
+            self.win.set_status(f"Can't play “{m.name}”: {ex}")
+            return
         self.inj.prepare()
         pb = m.playback
         rt = pb.get("run_time") or {}
         self.run_info = {"mode": "macro", "loop": 0, "repeat": int(pb.get("repeat", 1)), "name": m.name}
         self.run_end = (rt.get("h", 0) * 3600 + rt.get("m", 0) * 60 + rt.get("s", 0)) or None
-        if self.engine.start_macro(m.steps, pb, self._start_delay(from_ui)):
+        if self.engine.start_macro(steps, pb, self._start_delay(from_ui)):
             self._hide_for_run(from_ui)
         self.update_status()
 

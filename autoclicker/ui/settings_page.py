@@ -67,6 +67,7 @@ class SettingsPage(QWidget):
     behaviour_changed = pyqtSignal()
     hotkey_changed = pyqtSignal(str, int)
     grant_requested = pyqtSignal()
+    check_updates_requested = pyqtSignal()
 
     def __init__(self, block_shortcuts=None, parent=None):
         super().__init__(parent)
@@ -112,6 +113,19 @@ class SettingsPage(QWidget):
         ):
             sig.connect(self.behaviour_changed)
 
+        card = Card("Updates")
+        self.check_updates = QCheckBox("Check for a new version when Autoclicker starts")
+        self.check_updates.setToolTip("Asks GitHub for the latest release once at start. Nothing else is sent.")
+        self.check_updates.toggled.connect(self.behaviour_changed)
+        check_now = QPushButton("Check now")
+        check_now.clicked.connect(self.check_updates_requested)
+        line = QHBoxLayout()
+        line.addWidget(self.check_updates)
+        line.addStretch(1)
+        line.addWidget(check_now)
+        card.body.addLayout(line)
+        lay.addWidget(card)
+
         card = Card("Access")
         self._access_card = card
         self._access_rows: list[StatusRow] = []
@@ -128,6 +142,9 @@ class SettingsPage(QWidget):
         self.hold.setValue(int(b["hold_ms"]))
         self.keep_awake.setChecked(bool(b["keep_awake"]))
         self.minimize.setChecked(bool(b["minimize_on_start"]))
+        self.check_updates.blockSignals(True)
+        self.check_updates.setChecked(bool(b.get("check_updates", True)))
+        self.check_updates.blockSignals(False)
         for w in (self.start_delay, self.hotkey_delay, self.hold, self.keep_awake, self.minimize):
             w.blockSignals(False)
 
@@ -138,6 +155,7 @@ class SettingsPage(QWidget):
             "hold_ms": self.hold.value(),
             "keep_awake": self.keep_awake.isChecked(),
             "minimize_on_start": self.minimize.isChecked(),
+            "check_updates": self.check_updates.isChecked(),
         }
 
     def set_access(self, rows: list[dict]) -> None:

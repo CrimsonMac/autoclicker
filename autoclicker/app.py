@@ -14,8 +14,10 @@ from .core.engine import Engine
 from .core.macro import MacroError, MacroStore, build_steps
 from .paths import RES_DIR
 from .platform import backend
+from .core import update
 from .ui.picker import Picker
 from .ui.theme import STYLE
+from .ui.updater import Updater
 from .ui.window import MainWindow
 
 REASONS = {
@@ -45,6 +47,9 @@ class Controller(QObject):
         self.store = MacroStore()
         self.inhibitor = backend.Inhibitor()
         self.picker = Picker(self)
+        self.updater = Updater(
+            lambda: self.win if self.win.isVisible() else None, self.busy, lambda: self.cfg.get("skip_version"), self._skip_version, self.quit, self
+        )
 
         self.run_started = 0.0
         self.run_info: dict = {}
@@ -83,6 +88,7 @@ class Controller(QObject):
         w.settings.behaviour_changed.connect(self._cfg_changed)
         w.settings.hotkey_changed.connect(self._set_hotkey)
         w.settings.grant_requested.connect(self.grant_access)
+        w.settings.check_updates_requested.connect(lambda: self.updater.check(manual=True))
         for edit in w.settings.hotkeys.values():
             edit._on_focus = self.hotkeys.block
         w.primary_clicked.connect(self._primary)
@@ -175,6 +181,10 @@ class Controller(QObject):
         actual = self.hotkeys.set_key(name, key)
         if key and actual != key:
             QMessageBox.warning(self.win, "Hotkey taken", "That key is already used by another shortcut. Pick a different one.")
+
+    def _skip_version(self, tag: str):
+        self.cfg["skip_version"] = tag
+        self._save_cfg_timer.start()
 
     def _save_hotkeys(self, keys: dict):
         self.cfg["hotkeys"] = dict(keys)
@@ -345,6 +355,7 @@ class Controller(QObject):
             self.show_window()
         elif not self.win.isVisible() and reason not in ("stopped",):
             self.tray.showMessage(APP_NAME, msg, self.app.windowIcon(), 5000)
+        QTimer.singleShot(1500, self.updater.show_pending)
 
     # --- recording -----------------------------------------------------
     def toggle_record(self, from_ui: bool = False):
@@ -442,6 +453,7 @@ class Controller(QObject):
         if self.hid_for_run:
             self.hid_for_run = False
             self.show_window()
+        QTimer.singleShot(1500, self.updater.show_pending)
         rows = len(macros._rows) if macros.current() is m else len(steps)
         self.update_status(f"Recorded {rows} actions ({len(steps)} steps)." if steps else "Nothing was recorded.")
 
@@ -520,7 +532,16 @@ def _single_instance(app: QApplication):
     """Return a listening server, or None if another instance was told to show itself."""
     probe = QLocalSocket()
     probe.connectToServer(APP_ID)
-    if probe.waitForConnected(300):
+    # Right after an update the old copy is still quitting: wait for it.
+    deadline = time.monotonic() + (15 if "--updated" in sys.argv else 0)
+    connected = probe.waitForConnected(300)
+    while connected and time.monotonic() < deadline:
+        probe.disconnectFromServer()
+        time.sleep(0.3)
+        probe = QLocalSocket()
+        probe.connectToServer(APP_ID)
+        connected = probe.waitForConnected(300)
+    if connected:
         probe.write(b"activate\n")
         probe.flush()
         probe.waitForBytesWritten(300)
@@ -554,6 +575,12 @@ def _self_test(ctrl: "Controller") -> int:
             problems.append(f"recorder: {ex}")
     from PyQt6.QtGui import QImageReader
 
+    try:
+        import ssl
+
+        ssl.create_default_context()
+    except Exception as ex:  # noqa: BLE001
+        problems.append(f"no TLS for update checks: {ex}")
     if b"svg" not in [bytes(f) for f in QImageReader.supportedImageFormats()]:
         problems.append("Qt can't load SVG images (icons would be missing)")
     if not ctrl.inj.ready:
@@ -584,6 +611,7 @@ def main() -> int:
         if server is None:
             return 0
     backend.init()
+    update.cleanup()
 
     icon = QIcon.fromTheme(APP_ID)
     if icon.isNull():
@@ -608,4 +636,6 @@ def main() -> int:
     QTimer(app, interval=300, timeout=lambda: None).start()  # let Python see signals
     if "--hidden" not in sys.argv:
         ctrl.show_window()
+    if ctrl.cfg["behaviour"].get("check_updates", True):
+        QTimer.singleShot(4000, ctrl.updater.check)
     return app.exec()

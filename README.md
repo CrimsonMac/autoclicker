@@ -24,6 +24,7 @@ It is made to run unattended: global hotkeys start and stop everything, it keeps
 - **Macro editor.** Change waits, reorder or delete steps, and add clicks, moves, scrolls, key presses and waits by hand. Playback can repeat a set number of times or forever, stop after a run time, run faster or slower, randomise waits and pause between runs.
 - **Global hotkeys.** F6 starts and stops the clicker, F7 records, F8 plays the macro. They work in other programs and in games, and can be changed in Settings.
 - **Unattended.** Keeps the PC awake while running, waits a few seconds before starting from the window (adjustable, also for hotkeys), hides the window during a run and lives in the tray.
+- **Updates itself.** At start it checks GitHub for a new release and asks before updating. The download is checked against the release's SHA-256 before anything is replaced. Can be turned off in Settings.
 - **Light.** Nothing runs or polls while idle. Macros are plain JSON files, one per macro.
 
 ## Requirements
@@ -73,6 +74,10 @@ Read access to input devices means any program you run can read your keyboard. I
 **Combining macros.** Make a new macro and use **Add step → Run another macro…** for each part, in order. Each step has its own number of times, speed and wait before it; double-click the step to change them. The speed of the macro you play applies on top, so a part at 1.3× in a macro playing at 2× runs at 2.6×. Steps of your own (clicks, waits, keys) can go between the parts. A macro can't run itself, directly or through another macro.
 
 **Running overnight.** Start with the hotkey and leave the PC. Autoclicker keeps it awake for as long as it runs. Turning the monitors off doesn't stop it. Press the hotkey again to stop, or let the run time end it.
+
+**Updates.** A few seconds after start, Autoclicker asks GitHub for the latest release (one request to `api.github.com`; nothing about you or your PC is sent). If there is a newer version it asks whether to update: **Update now**, **Skip this version** or **Later**. If a run or a recording is going on, it waits until it ends. Updating downloads the new version, checks its SHA-256 against the one GitHub publishes for the release, replaces the old files and restarts. Settings and macros are kept. **Settings → Updates** turns the check off and has **Check now**.
+
+The Windows exe and a Linux folder unpacked from a release archive update themselves. A git clone or a copy installed some other way only shows where to get the new version.
 
 Files:
 
@@ -152,6 +157,7 @@ Not tested:
 - **A hotkey doesn't work.** Another program may already use the key. Settings marks hotkeys that couldn't be registered; pick a different key.
 - **Linux: "Can't create virtual input devices".** Use **Settings → Access → Allow…**, see [Access on Linux](#access-on-linux).
 - **Linux: replayed clicks land wherever the cursor is.** The KWin script couldn't report the cursor position while recording, so only the clicks were recorded. Autoclicker warns when this happens. Check that KWin scripting is available, then record again.
+- **An update failed.** Autoclicker is left as it was; the message says why, and **Open download page** gets the new version by hand. On Windows, the folder holding Autoclicker.exe has to be writable (not `Program Files`).
 - **SmartScreen blocks Autoclicker.exe.** It isn't code-signed; choose **More info**, then **Run anyway**, after checking its SHA-256 against the release page.
 
 ## License

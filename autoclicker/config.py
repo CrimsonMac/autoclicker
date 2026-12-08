@@ -29,9 +29,11 @@ DEFAULTS = {
         "minimize_on_start": True,
         "record_path": True,
         "record_keys": True,
+        "check_updates": True,
     },
     "hotkeys": {},
     "last_macro": None,
+    "skip_version": None,
     "page": "clicker",
 }
 

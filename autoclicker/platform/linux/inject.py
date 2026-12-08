@@ -45,6 +45,7 @@ class Injector:
         self._held_keys: set[int] = set()
         self._held_buttons: set[int] = set()
         self._wheel = [0, 0]
+        self._last_abs = (0, 0)  # the kernel's state for our axes; uinput starts at 0
         self.error: str | None = None
 
     @property
@@ -82,6 +83,7 @@ class Injector:
                     except OSError:
                         pass
             self._pointer = self._keyboard = None
+            self._last_abs = (0, 0)
 
     def set_layout(self, x: int, y: int, w: int, h: int) -> None:
         self._layout = (x, y, max(w, 1), max(h, 1))
@@ -107,9 +109,17 @@ class Injector:
         with self._lock:
             if not self._pointer:
                 return
+            if (ax, ay) == self._last_abs:
+                # The kernel drops absolute events that repeat the axis' current
+                # value, so after the real mouse moved the cursor, moving back to
+                # the same point would do nothing. Step one unit (~0.06 px) away
+                # first, so the real position counts as a change.
+                self._pointer.write(e.EV_ABS, e.ABS_X, ax - 1 if ax else ax + 1)
+                self._pointer.syn()
             self._pointer.write(e.EV_ABS, e.ABS_X, ax)
             self._pointer.write(e.EV_ABS, e.ABS_Y, ay)
             self._pointer.syn()
+            self._last_abs = (ax, ay)
 
     def button(self, button, down: bool) -> None:
         code = BUTTONS.get(button, button)

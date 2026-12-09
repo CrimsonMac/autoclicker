@@ -132,9 +132,14 @@ class WhatsNew(unittest.TestCase):
     def test_section(self):
         from autoclicker.ui.updater import whats_new
 
-        body = "## What's new\n- **Thing.** Does stuff.\n\n## Updating\nReplace it."
-        self.assertEqual(whats_new(body), "- Thing. Does stuff.")
+        body = (
+            "## What's new\n- **Thing.** Does stuff.\n  - **Sub.** detail\n- Plain item. More words here.\n- **Fixed:** the `thing` broke. Details.\n\n"
+            "Paragraph.\n\n## Updating\n- **Not this.** x"
+        )
+        self.assertEqual(whats_new(body), "•  Thing\n•  Plain item\n•  Fixed: the thing broke")
         self.assertEqual(whats_new("Plain notes"), "Plain notes")
+        many = "## What's new\n" + "".join(f"- **Item {i}.** x\n" for i in range(11))
+        self.assertTrue(whats_new(many).endswith("•  Item 7\n…and 3 more"))
 
 
 if __name__ == "__main__":

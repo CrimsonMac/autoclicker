@@ -80,7 +80,7 @@ Read access to input devices means any program you run can read your keyboard. I
 
 **Running overnight.** Start with the hotkey and leave the PC. Autoclicker keeps it awake for as long as it runs. Turning the monitors off doesn't stop it. Press the hotkey again to stop, or let the run time end it.
 
-**Updates.** A few seconds after start, Autoclicker asks GitHub for the latest release (one request to `api.github.com`; nothing about you or your PC is sent). If there is a newer version it asks whether to update: **Update now**, **Skip this version** or **Later**. If a run or a recording is going on, it waits until it ends. Updating downloads the new version, checks its SHA-256 against the one GitHub publishes for the release, replaces the old files and restarts. Settings and macros are kept. **Settings → Updates** turns the check off and has **Check now**.
+**Updates.** A few seconds after start, Autoclicker asks GitHub for the latest release (one request to `api.github.com`; nothing about you or your PC is sent). If there is a newer version it lists what's new in a few lines and asks whether to update: **Update now**, **Skip this version** or **Later**. **Release notes** opens the full notes on GitHub and leaves the question open. If a run or a recording is going on, it waits until it ends. Updating downloads the new version, checks its SHA-256 against the one GitHub publishes for the release, replaces the old files and restarts. Settings and macros are kept. **Settings → Updates** turns the check off and has **Check now**.
 
 The Windows exe and a Linux folder unpacked from a release archive update themselves. A git clone or a copy installed some other way only shows where to get the new version.
 

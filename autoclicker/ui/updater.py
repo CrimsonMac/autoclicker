@@ -1,5 +1,6 @@
 """Update prompt and download progress. Network work runs on a background thread."""
 
+import re
 import tarfile
 import threading
 
@@ -11,17 +12,40 @@ from .. import APP_NAME, __version__
 from ..core import update
 
 
-def whats_new(body: str, limit: int = 900) -> str:
-    """The "What's new" section of the release notes (or their start), as plain text."""
+def whats_new(body: str, limit: int = 8) -> str:
+    """A short list of what changed: one line per top-level item of the "What's new" section.
+
+    "- **Clicker profiles.** Save clicker setups..." becomes "•  Clicker profiles".
+    Items without a bold lead are shortened to their first sentence.
+    """
     body = (body or "").replace("\r\n", "\n")
     start = body.find("## What's new")
-    if start >= 0:
-        section = body[start:].split("\n", 1)[1] if "\n" in body[start:] else ""
-        section = section.split("\n## ", 1)[0]
-    else:
-        section = body
-    out = "\n".join(ln for ln in section.splitlines() if ln.strip()).replace("**", "").strip()
-    return out if len(out) <= limit else out[:limit].rsplit(" ", 1)[0] + "…"
+    section = body[start:].split("\n", 1)[1] if start >= 0 and "\n" in body[start:] else ("" if start >= 0 else body)
+    section = section.split("\n## ", 1)[0]
+    items = []
+    for line in section.splitlines():
+        if not line.startswith(("- ", "* ")):
+            continue  # sub-items and paragraphs are left for the full notes
+        text = line[2:].strip()
+        bold = re.match(r"\*\*(.+?)\*\*\s*(.*)", text)
+        if bold and not bold.group(1).endswith(":"):
+            text = bold.group(1)
+        else:  # plain item, or a label like "**Fixed:** what was fixed"
+            text = re.split(r"(?<=[.!?])\s", text.replace("**", ""), maxsplit=1)[0]
+        text = text.replace("`", "")
+        text = text.strip().rstrip(".:")
+        if len(text) > 60:
+            text = text[:60].rsplit(" ", 1)[0] + "…"
+        if text:
+            items.append(text)
+    if not items:
+        plain = " ".join(section.replace("**", "").split())
+        return plain if len(plain) <= 200 else plain[:200].rsplit(" ", 1)[0] + "…"
+    extra = len(items) - limit
+    lines = [f"•  {t}" for t in items[:limit]]
+    if extra > 0:
+        lines.append(f"…and {extra} more")
+    return "\n".join(lines)
 
 
 class Updater(QObject):
@@ -97,23 +121,30 @@ class Updater(QObject):
         box.setIcon(QMessageBox.Icon.Information)
         box.setText(f"{APP_NAME} {version} is available. You have {__version__}.")
         notes = whats_new(release.get("body") or "")
-        info = notes
+        info = f"What's new:\n{notes}" if notes else ""
         if not asset:
-            info = (notes + "\n\n" if notes else "") + (reason or "This release has no file for this system.")
+            info = (info + "\n\n" if info else "") + (reason or "This release has no file for this system.")
         box.setInformativeText(info)
         update_btn = box.addButton("Update now" if asset else "Open download page", QMessageBox.ButtonRole.AcceptRole)
+        notes_btn = box.addButton("Release notes", QMessageBox.ButtonRole.HelpRole)
+        notes_btn.setToolTip("Open the full release notes on GitHub. This window stays open.")
         skip_btn = None if manual else box.addButton("Skip this version", QMessageBox.ButtonRole.DestructiveRole)
         box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(update_btn)
-        box.exec()
-        clicked = box.clickedButton()
+        url = QUrl(release.get("html_url") or update.RELEASES_PAGE)
+        while True:
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is not notes_btn:
+                break
+            QDesktopServices.openUrl(url)  # then ask again
         if clicked is skip_btn and skip_btn is not None:
             self._set_skip(tag)
         elif clicked is update_btn:
             if asset:
                 self._start_download(asset, kind)
             else:
-                QDesktopServices.openUrl(QUrl(release.get("html_url") or update.RELEASES_PAGE))
+                QDesktopServices.openUrl(url)
 
     # --- downloading ---------------------------------------------------
     def _start_download(self, asset: dict, kind: str) -> None:

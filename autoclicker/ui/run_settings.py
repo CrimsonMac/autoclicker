@@ -21,9 +21,9 @@ class RunSettingsCard(Card):
         )
         self.body.addLayout(row("Start delay", self.mode))
         # Minimum 0: negative delays can't be typed or stepped to.
-        self.start_delay = spin(0, MAX_DELAY_S, suffix=" s", width=90)
+        self.start_delay = spin(0, MAX_DELAY_S, suffix=" s", special="0 s", width=90)
         self.start_delay.setToolTip("Seconds before starting from the on-screen button.")
-        self.hotkey_delay = spin(0, MAX_DELAY_S, suffix=" s", width=90)
+        self.hotkey_delay = spin(0, MAX_DELAY_S, suffix=" s", special="0 s", width=90)
         self.hotkey_delay.setToolTip("Seconds before starting from the hotkey.")
         self.body.addLayout(row("", label("Button", "muted"), self.start_delay, label("Hotkey", "muted"), self.hotkey_delay))
         self.delay_hint = label("", "hint")
@@ -63,6 +63,7 @@ class RunSettingsCard(Card):
         add = self.mode.value() == "add"
         for box in (self.start_delay, self.hotkey_delay):
             box.setPrefix("+ " if add else "")
+            box.setSpecialValueText("+ 0 s" if add else "0 s")  # what 0 (or an empty box) shows
         g = self._globals
         mode = self.mode.value()
         button = combine_delay(g.get("start_delay", 0), self.start_delay.value(), mode)

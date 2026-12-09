@@ -90,10 +90,10 @@ class SettingsPage(QWidget):
         hint = label("Used by every clicker profile and macro. Each one's Run settings can add to these or replace them.", "hint")
         hint.setWordWrap(True)
         card.body.addWidget(hint)
-        self.start_delay = spin(0, 3600, suffix=" s", width=90)
+        self.start_delay = spin(0, 3600, suffix=" s", special="0 s", width=90)
         self.start_delay.setToolTip("Countdown when you start with the on-screen button, so you can move the cursor first.")
         card.body.addLayout(row("Start delay (button)", self.start_delay, caption_width=190))
-        self.hotkey_delay = spin(0, 3600, suffix=" s", special="none", width=90)
+        self.hotkey_delay = spin(0, 3600, suffix=" s", special="0 s", width=90)
         self.hotkey_delay.setToolTip(
             "Wait this long after the clicker or play hotkey before starting, e.g. to turn the screens off first. "
             "Press the hotkey again to cancel. Recording always starts immediately."

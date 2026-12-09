@@ -22,6 +22,7 @@ It is made to run unattended: global hotkeys start and stop everything, it keeps
 - **Macros.** Records the mouse (the movement path, clicks, drags and scrolling) and the keyboard together, then replays them exactly. Recording the path and the keyboard can each be turned off.
 - **Macros that run macros.** A macro can run other macros as steps, each with its own repeat count, speed and wait before it, for example a shop macro, then a rebirth macro at 1.3× speed, repeated until stopped. Renaming a macro keeps the macros that run it working.
 - **Macro editor.** Change waits, reorder or delete steps, and add clicks, moves, scrolls, key presses and waits by hand. Playback can repeat a set number of times or forever, stop after a run time, run faster or slower, randomise waits and pause between runs.
+- **Profiles.** Save clicker setups as named profiles and switch between them. Every clicker profile and every macro has its own run settings: start delays that add to the global ones or replace them, click hold time, whether the window hides during a run, and what happens when it ends.
 - **Global hotkeys.** F6 starts and stops the clicker, F7 records, F8 plays the macro. They work in other programs and in games, and can be changed in Settings.
 - **Unattended.** Keeps the PC awake while running, waits a few seconds before starting from the window (adjustable, also for hotkeys), hides the window during a run and lives in the tray.
 - **Updates itself.** At start it checks GitHub for a new release and asks before updating. The download is checked against the release's SHA-256 before anything is replaced. Can be turned off in Settings.
@@ -66,6 +67,10 @@ Read access to input devices means any program you run can read your keyboard. I
 ## Using it
 
 **Clicker.** Set the interval and what to click, then press **Start** or F6. Starting from the window waits a few seconds first (**Settings → Start delay (button)**), so you can move the cursor where it needs to be. F6 starts immediately unless you set **Start delay (hotkey)** too. To click at a fixed point, choose **Pick on screen** and click the spot.
+
+**Clicker profiles.** Everything on the Clicker page belongs to the profile chosen at the top. **+ New** starts a fresh one; **⋯** renames, duplicates or deletes it. F6 runs the profile that is selected.
+
+**Run settings.** Each clicker profile and each macro has a **Run settings** card. The start delays in **Settings → Global delays** apply to everything; a profile either adds its own on top (**Add to global**) or uses only its own (**Replace global**). With a global delay of 3 s, a profile adding 2 s waits 5 s, and a profile replacing it with 0 s starts right away. The card shows the total wait. Delays can't be negative. The card also sets the click hold time (empty uses the one in Settings; recorded presses keep the time they were held), whether the window hides during a run, whether it comes back afterwards, and whether a notification shows when a run ends while the window is hidden.
 
 **Recording a macro.** Press F7 (or **Record** on the Macros page), do what you want recorded, and press F7 again to stop. Stopping with the window's button works too; the clicks you used to get back to the window are left out. Each recording is saved straight away.
 

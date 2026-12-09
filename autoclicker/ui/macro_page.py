@@ -1,3 +1,5 @@
+import copy
+
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
@@ -20,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.macro import Macro, MacroError, MacroStore, expand, fmt_ms, group_rows, unique_name, uses
+from .run_settings import RunSettingsCard
 from .widgets import Card, KeyCapture, TimeFields, dspin, label, row, spin
 
 
@@ -217,6 +220,10 @@ class MacroPage(QWidget):
         card.body.addLayout(row("Between runs", self.pause))
         lay.addWidget(card)
 
+        self.run = RunSettingsCard()
+        self.run.changed.connect(self._run_changed)
+        lay.addWidget(self.run)
+
         for w in (self.repeat, self.speed, self.jitter, self.pause):
             w.valueChanged.connect(self._playback_changed)
         self.run_time.changed.connect(self._playback_changed)
@@ -266,6 +273,9 @@ class MacroPage(QWidget):
         self.run_time.set_value(pb.get("run_time") or {})
         for w in widgets:
             w.blockSignals(False)
+        self.run.blockSignals(True)
+        self.run.set_value(pb.get("run"))
+        self.run.blockSignals(False)
         self.refresh()
         self.selected.emit(m.name)
 
@@ -294,12 +304,12 @@ class MacroPage(QWidget):
         m = self.current()
         if not m:
             return
-        copy = Macro(unique_name([x.name for x in self.macros], m.name + " copy"),
-                     [dict(s) for s in m.steps], dict(m.playback))
-        self.store.save(copy)
-        self.macros.append(copy)
+        dup = Macro(unique_name([x.name for x in self.macros], m.name + " copy"),
+                    copy.deepcopy(m.steps), copy.deepcopy(m.playback))
+        self.store.save(dup)
+        self.macros.append(dup)
         self.macros.sort(key=lambda x: x.name.lower())
-        self._fill_combo(copy.name)
+        self._fill_combo(dup.name)
 
     def delete_macro(self) -> None:
         m = self.current()
@@ -471,6 +481,12 @@ class MacroPage(QWidget):
             "run_time": self.run_time.value(),
         })
         self.changed.emit()
+
+    def _run_changed(self) -> None:
+        m = self.current()
+        if m:
+            m.playback["run"] = self.run.value()
+            self.changed.emit()
 
     def set_recording(self, on: bool, hotkey: str) -> None:
         self.record.setProperty("recording", on)

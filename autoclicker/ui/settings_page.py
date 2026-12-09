@@ -86,8 +86,11 @@ class SettingsPage(QWidget):
             card.body.addLayout(row(title.replace(" / ", "/"), edit, caption_width=190))
         lay.addWidget(card)
 
-        card = Card("Behaviour")
-        self.start_delay = spin(0, 60, suffix=" s", width=90)
+        card = Card("Global delays")
+        hint = label("Used by every clicker profile and macro. Each one's Run settings can add to these or replace them.", "hint")
+        hint.setWordWrap(True)
+        card.body.addWidget(hint)
+        self.start_delay = spin(0, 3600, suffix=" s", width=90)
         self.start_delay.setToolTip("Countdown when you start with the on-screen button, so you can move the cursor first.")
         card.body.addLayout(row("Start delay (button)", self.start_delay, caption_width=190))
         self.hotkey_delay = spin(0, 3600, suffix=" s", special="none", width=90)
@@ -96,8 +99,14 @@ class SettingsPage(QWidget):
             "Press the hotkey again to cancel. Recording always starts immediately."
         )
         card.body.addLayout(row("Start delay (hotkey)", self.hotkey_delay, caption_width=190))
+        lay.addWidget(card)
+
+        card = Card("Behaviour")
         self.hold = spin(1, 1000, suffix=" ms", width=90)
-        self.hold.setToolTip("How long each click or key press is held down. Raise it if a game misses clicks.")
+        self.hold.setToolTip(
+            "How long each click or key press is held down. Raise it if a game misses clicks. "
+            "A profile can set its own."
+        )
         card.body.addLayout(row("Click hold time", self.hold, caption_width=190))
         self.keep_awake = QCheckBox("Keep the PC awake and unlocked while running")
         self.minimize = QCheckBox("Hide the window while running or recording (it stays in the tray)")

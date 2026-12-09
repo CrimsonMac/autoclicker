@@ -23,6 +23,7 @@ from pathlib import Path
 
 from ..paths import MACRO_DIR
 from .keys import key_name
+from .profile import DEFAULT_RUN, run_settings
 
 DEFAULT_PLAYBACK = {
     "repeat": 1,
@@ -30,6 +31,7 @@ DEFAULT_PLAYBACK = {
     "speed": 1.0,
     "jitter_ms": 0,
     "loop_pause_ms": 0,
+    "run": copy.deepcopy(DEFAULT_RUN),
 }
 
 MOVE_SAMPLE_S = 0.010  # keep at most ~100 cursor samples per second
@@ -59,6 +61,7 @@ class Macro:
     def from_json(cls, data: dict, path: Path | None = None) -> "Macro":
         playback = copy.deepcopy(DEFAULT_PLAYBACK)
         playback.update(data.get("playback") or {})
+        playback["run"] = run_settings(playback.get("run"))
         return cls(
             name=data.get("name") or "Macro",
             steps=list(data.get("steps") or []),

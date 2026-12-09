@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_ID, APP_NAME, config
 from .core.engine import Engine
+from .core import profile
 from .core.macro import MacroError, MacroStore, build_steps
 from .paths import RES_DIR
 from .platform import backend
@@ -59,13 +60,15 @@ class Controller(QObject):
         self.rec_arming = 0
         self.rec_activated_at: float | None = None
         self.hid_for_run = False
+        self.run_opts: dict = profile.run_settings(None)
         self._pick_callback = None
 
         self.win = MainWindow(self.store)
         self.win.setWindowIcon(app.windowIcon())
         w = self.win
-        w.clicker.set_config(self.cfg["clicker"])
+        w.clicker.set_profiles(self.cfg["clicker_profiles"], self.cfg["clicker_profile"])
         w.settings.set_behaviour(self.cfg["behaviour"])
+        self._share_globals()
         w.macros.rec_path.setChecked(self.cfg["behaviour"]["record_path"])
         w.macros.rec_keys.setChecked(self.cfg["behaviour"]["record_keys"])
         w.macros.load(self.cfg.get("last_macro"))
@@ -150,9 +153,16 @@ class Controller(QObject):
                 self.rec_activated_at = time.monotonic()
 
     # --- settings ------------------------------------------------------
+    def _share_globals(self):
+        for card in (self.win.clicker.run, self.win.macros.run):
+            card.set_globals(self.cfg["behaviour"])
+
     def _cfg_changed(self, *_):
-        self.cfg["clicker"] = self.win.clicker.get_config()
+        clicker = self.win.clicker
+        self.cfg["clicker_profiles"] = [dict(p) for p in clicker.profiles]
+        self.cfg["clicker_profile"] = clicker.current()["id"]
         self.cfg["behaviour"].update(self.win.settings.behaviour())
+        self._share_globals()
         self.cfg["behaviour"]["record_path"] = self.win.macros.rec_path.isChecked()
         self.cfg["behaviour"]["record_keys"] = self.win.macros.rec_keys.isChecked()
         self._save_cfg_timer.start()
@@ -260,14 +270,13 @@ class Controller(QObject):
         elif action == "toggle-record":
             self.toggle_record()
 
-    def _start_delay(self, from_ui: bool, recording: bool = False) -> int:
-        b = self.cfg["behaviour"]
-        if from_ui:
-            return int(b["start_delay"])
-        return 0 if recording else int(b["hotkey_delay"])
+    def _record_delay(self, from_ui: bool) -> int:
+        """Recording uses the global button delay, and starts at once from the hotkey."""
+        return int(self.cfg["behaviour"]["start_delay"]) if from_ui else 0
 
-    def _hide_for_run(self, from_ui: bool):
-        self.hid_for_run = from_ui and self.cfg["behaviour"]["minimize_on_start"] and self.win.isVisible()
+    def _hide_for_run(self, from_ui: bool, run: dict | None = None):
+        hide = profile.hides_window(self.cfg["behaviour"], run) if run is not None else self.cfg["behaviour"]["minimize_on_start"]
+        self.hid_for_run = from_ui and hide and self.win.isVisible()
         if self.hid_for_run:
             self.win.hide()
 
@@ -283,17 +292,19 @@ class Controller(QObject):
             self.win.set_page("clicker")
             self.win.set_status(problem)
             return
-        c = self.win.clicker.get_config()
+        c = self.win.clicker.current()
+        opts = profile.run_settings(c.get("run"))
         iv, rt = c["interval"], c["run_time"]
         run = dict(c)
         run["interval"] = iv["h"] * 3600 + iv["m"] * 60 + iv["s"] + iv["ms"] / 1000
         run["run_time"] = rt["h"] * 3600 + rt["m"] * 60 + rt["s"]
-        run["hold"] = int(self.cfg["behaviour"]["hold_ms"]) / 1000
+        run["hold"] = profile.hold_seconds(self.cfg["behaviour"], opts)
         self.inj.prepare()
-        self.run_info = {"mode": "clicker", "count": 0, "limit": run["max_clicks"]}
+        self.run_info = {"mode": "clicker", "count": 0, "limit": run["max_clicks"], "name": c["name"]}
         self.run_end = run["run_time"] or None
-        if self.engine.start_clicker(run, self._start_delay(from_ui)):
-            self._hide_for_run(from_ui)
+        if self.engine.start_clicker(run, profile.start_delay(self.cfg["behaviour"], opts, from_ui)):
+            self.run_opts = opts
+            self._hide_for_run(from_ui, opts)
         self.update_status()
 
     def toggle_macro(self, from_ui: bool = False):
@@ -316,12 +327,14 @@ class Controller(QObject):
             self.win.set_status(f"Can't play “{m.name}”: {ex}")
             return
         self.inj.prepare()
-        pb = m.playback
+        opts = profile.run_settings(m.playback.get("run"))
+        pb = dict(m.playback, hold=profile.hold_seconds(self.cfg["behaviour"], opts))
         rt = pb.get("run_time") or {}
         self.run_info = {"mode": "macro", "loop": 0, "repeat": int(pb.get("repeat", 1)), "name": m.name}
         self.run_end = (rt.get("h", 0) * 3600 + rt.get("m", 0) * 60 + rt.get("s", 0)) or None
-        if self.engine.start_macro(steps, pb, self._start_delay(from_ui)):
-            self._hide_for_run(from_ui)
+        if self.engine.start_macro(steps, pb, profile.start_delay(self.cfg["behaviour"], opts, from_ui)):
+            self.run_opts = opts
+            self._hide_for_run(from_ui, opts)
         self.update_status()
 
     def _on_countdown(self, left: int):
@@ -347,14 +360,18 @@ class Controller(QObject):
         what = (f"{self.run_info.get('count', 0):,} clicks" if mode == "clicker"
                 else f"{self.run_info.get('loop', 0)} run(s) of “{self.run_info.get('name', '')}”")
         why = REASONS.get(reason, reason)
-        msg = f"Done: {what} in {_clock(elapsed)}, {why}." if self.run_started else "Cancelled."
+        ran = bool(self.run_started)
+        msg = f"Done: {what} in {_clock(elapsed)}, {why}." if ran else "Cancelled."
         self.run_started = 0.0
         self.update_status(msg)
-        if self.hid_for_run:
+        opts = self.run_opts
+        if self.hid_for_run and (opts["show_after"] or not ran):
             self.hid_for_run = False
             self.show_window()
-        elif not self.win.isVisible() and reason not in ("stopped",):
-            self.tray.showMessage(APP_NAME, msg, self.app.windowIcon(), 5000)
+        else:
+            self.hid_for_run = False
+            if not self.win.isVisible() and reason != "stopped" and opts["notify"]:
+                self.tray.showMessage(APP_NAME, msg, self.app.windowIcon(), 5000)
         QTimer.singleShot(1500, self.updater.show_pending)
 
     # --- recording -----------------------------------------------------
@@ -399,7 +416,7 @@ class Controller(QObject):
             else:
                 m = macros.new_macro()
         self.rec_macro = m
-        self.rec_arming = self._start_delay(from_ui, recording=True)
+        self.rec_arming = self._record_delay(from_ui)
         self._hide_for_run(from_ui)
         if self.rec_arming:
             self._arm_timer.start()
@@ -479,7 +496,7 @@ class Controller(QObject):
             else:
                 elapsed = time.monotonic() - self.run_started
                 if info.get("mode") == "clicker":
-                    text = f"Clicking  ·  {info.get('count', 0):,}"
+                    text = f"Clicking “{info.get('name', '')}”  ·  {info.get('count', 0):,}"
                     if info.get("limit"):
                         text += f" / {info['limit']:,}"
                     text += f" clicks  ·  {_clock(elapsed)}"

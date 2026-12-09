@@ -7,7 +7,6 @@ import time
 from PyQt6.QtCore import QObject, pyqtSignal
 
 
-
 class Engine(QObject):
     started = pyqtSignal(str)            # mode: "clicker" | "macro"
     countdown = pyqtSignal(int)          # seconds left before starting
@@ -20,6 +19,7 @@ class Engine(QObject):
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.mode: str | None = None
+        self._hold = 0.015
 
     @property
     def running(self) -> bool:
@@ -118,6 +118,7 @@ class Engine(QObject):
         if not steps:
             return "empty"
         speed = max(float(pb.get("speed", 1.0)), 0.01)
+        self._hold = max(float(pb.get("hold", 0.015)), 0.001)
         jitter = max(int(pb.get("jitter_ms", 0)), 0) / 1000
         pause = max(int(pb.get("loop_pause_ms", 0)), 0) / 1000
         repeat = max(int(pb.get("repeat", 1)), 0)
@@ -164,10 +165,10 @@ class Engine(QObject):
             if s.get("x") is not None:
                 self.inj.move(s["x"], s["y"])
                 time.sleep(0.008)
-            self.inj.click(s.get("button", "left"), int(s.get("count", 1)))
+            self.inj.click(s.get("button", "left"), int(s.get("count", 1)), self._hold)
         elif kind == "scroll":
             self.inj.scroll(int(s.get("dy", 0)), int(s.get("dx", 0)))
         elif kind == "key":
             self.inj.key(s["code"], s["down"])
         elif kind == "tap":
-            self.inj.tap(s["code"])
+            self.inj.tap(s["code"], self._hold)

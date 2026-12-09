@@ -10,13 +10,21 @@ class DBusError(RuntimeError):
     pass
 
 
+def _ready() -> None:
+    # Qt sets up its D-Bus argument types with the first connection. An argument
+    # built before that can't be sent ("Marshalling failed: Unregistered type").
+    QDBusConnection.sessionBus()
+
+
 def strings(values) -> QDBusArgument:
+    _ready()
     arg = QDBusArgument()
     arg.add([str(v) for v in values], _T.QStringList.value)
     return arg
 
 
 def ints(values) -> QDBusArgument:
+    _ready()
     arg = QDBusArgument()
     arg.beginArray(QMetaType(_T.Int.value))
     for v in values:
@@ -26,6 +34,7 @@ def ints(values) -> QDBusArgument:
 
 
 def uint(value: int) -> QDBusArgument:
+    _ready()
     arg = QDBusArgument()
     arg.add(int(value), _T.UInt.value)
     return arg

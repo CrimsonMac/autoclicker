@@ -28,12 +28,13 @@ class Hotkeys(QObject):
     def __init__(self, saved: dict | None = None, save=None, parent=None):
         super().__init__(parent)
         self.keys: dict[str, int] = {name: 0 for name in ACTIONS}
+        self.extra: dict[str, str] = {}  # profile hotkeys: action name -> title
         self.available = False
         self.error: str | None = None
 
-    @staticmethod
-    def _aid(name: str):
-        return strings([COMPONENT, name, APP_NAME, ACTIONS[name][0]])
+    def _aid(self, name: str):
+        title = ACTIONS[name][0] if name in ACTIONS else self.extra.get(name, name)
+        return strings([COMPONENT, name, APP_NAME, title])
 
     @staticmethod
     def _kga(method, *args):
@@ -54,6 +55,8 @@ class Hotkeys(QObject):
                 self._kga("setShortcut", aid, ints([default.value]), uint(_IS_DEFAULT))
                 reply = self._kga("setShortcut", aid, ints([default.value]), uint(_SET_PRESENT))
                 self.keys[name] = self._first(reply)
+            for name in self.extra:
+                self._register_extra(name)
             path = self._kga("getComponent", COMPONENT)[0]
             path = path.path() if hasattr(path, "path") else str(path)
             QDBusConnection.sessionBus().connect(
@@ -65,6 +68,31 @@ class Hotkeys(QObject):
             self.error = str(ex)
         self.changed.emit()
         return self.available
+
+    def _register_extra(self, name: str) -> None:
+        """Register a profile hotkey (no default key) and read the key kglobalaccel stored for it."""
+        aid = self._aid(name)
+        self._kga("doRegister", aid)
+        self._kga("setShortcut", aid, ints([]), uint(_IS_DEFAULT))
+        self.keys[name] = self._first(self._kga("setShortcut", aid, ints([]), uint(_SET_PRESENT)))
+
+    def set_actions(self, extra: dict[str, str]) -> None:
+        """Set the profile hotkeys that exist (name -> title). Removed ones are forgotten."""
+        if extra == self.extra:
+            return
+        old, self.extra = self.extra, dict(extra)
+        if self.available:
+            try:
+                for name in old.keys() - extra.keys():
+                    self._kga("unregister", COMPONENT, name)
+                for name, title in extra.items():
+                    if old.get(name) != title:  # new, or renamed (updates the name in System Settings)
+                        self._register_extra(name)
+            except DBusError as ex:
+                self.error = str(ex)
+        for name in old.keys() - extra.keys():
+            self.keys.pop(name, None)
+        self.changed.emit()
 
     def unregister(self) -> None:
         pass  # kglobalaccel keeps them, so they stay listed in System Settings

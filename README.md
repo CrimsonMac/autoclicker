@@ -24,6 +24,7 @@ It is made to run unattended: global hotkeys start and stop everything, it keeps
 - **Macro editor.** Change waits, reorder or delete steps, and add clicks, moves, scrolls, key presses and waits by hand. Playback can repeat a set number of times or forever, stop after a run time, run faster or slower, randomise waits and pause between runs.
 - **Profiles.** Save clicker setups as named profiles and switch between them. Every clicker profile and every macro has its own run settings: start delays that add to the global ones or replace them, click hold time, whether the window hides during a run, and what happens when it ends.
 - **Global hotkeys.** F6 starts and stops the clicker, F7 records, F8 plays the macro. They work in other programs and in games, and can be changed in Settings.
+- **Profile hotkeys.** Any clicker profile or macro can have its own key, for example Ctrl+F6 for a "Potions" clicker profile and F4 for a "Rebirth" one.
 - **Unattended.** Keeps the PC awake while running, waits a few seconds before starting from the window (adjustable, also for hotkeys), hides the window during a run and lives in the tray.
 - **Updates itself.** At start it checks GitHub for a new release and asks before updating. The download is checked against the release's SHA-256 before anything is replaced. Can be turned off in Settings.
 - **Light.** Nothing runs or polls while idle. Macros are plain JSON files, one per macro.
@@ -70,11 +71,13 @@ Read access to input devices means any program you run can read your keyboard. I
 
 **Clicker profiles.** Everything on the Clicker page belongs to the profile chosen at the top. **+ New** starts a fresh one; **⋯** renames, duplicates or deletes it. F6 runs the profile that is selected.
 
+**Profile hotkeys.** **Settings → Profile hotkeys → Set up…** lists every clicker profile and macro. Click the box next to one and press a key or key combination (Ctrl+F6, F4, …). That key then starts that profile from anywhere, using the profile's hotkey start delay, and pressing it again stops it. Two hotkeys can't share a key. Deleting a profile removes its hotkey.
+
 **Run settings.** Each clicker profile and each macro has a **Run settings** card. The start delays in **Settings → Global delays** apply to everything; a profile either adds its own on top (**Add to global**) or uses only its own (**Replace global**). With a global delay of 3 s, a profile adding 2 s waits 5 s, and a profile replacing it with 0 s starts right away. The card shows the total wait. Delays can't be negative. The card also sets the click hold time (empty uses the one in Settings; recorded presses keep the time they were held), whether the window hides during a run, whether it comes back afterwards, and whether a notification shows when a run ends while the window is hidden.
 
 **Recording a macro.** Press F7 (or **Record** on the Macros page), do what you want recorded, and press F7 again to stop. Stopping with the window's button works too; the clicks you used to get back to the window are left out. Each recording is saved straight away.
 
-**Playing a macro.** Choose the macro and press **Play** or F8. Set the repeat count, run time, speed and pause between runs under **Playback**. A macro can be edited step by step on the same page.
+**Playing a macro.** Choose the macro and press **Play** or F8. Set the repeat count, run time, speed and pause between runs under **Playback**. A macro can be edited step by step on the same page. While it plays, the step being played is highlighted.
 
 **Combining macros.** Make a new macro and use **Add step → Run another macro…** for each part, in order. Each step has its own number of times, speed and wait before it; double-click the step to change them. The speed of the macro you play applies on top, so a part at 1.3× in a macro playing at 2× runs at 2.6×. Steps of your own (clicks, waits, keys) can go between the parts. A macro can't run itself, directly or through another macro.
 

@@ -25,6 +25,7 @@ class ClickerPage(QWidget):
 
     changed = pyqtSignal()
     pick_requested = pyqtSignal()
+    list_changed = pyqtSignal()  # profiles added, renamed or deleted
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -165,6 +166,14 @@ class ClickerPage(QWidget):
         self.combo.setCurrentIndex(self._index)
         self.combo.blockSignals(False)
         self.set_config(self.current())
+        self.list_changed.emit()
+
+    def select(self, profile_id: str) -> dict | None:
+        """Make the profile with this id the current one."""
+        idx = next((i for i, p in enumerate(self.profiles) if p["id"] == profile_id), -1)
+        if idx >= 0 and idx != self.combo.currentIndex():
+            self.combo.setCurrentIndex(idx)
+        return self.profiles[idx] if idx >= 0 else None
 
     def _on_select(self, idx: int) -> None:
         if 0 <= idx < len(self.profiles) and idx != self._index:

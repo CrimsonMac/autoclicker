@@ -184,6 +184,19 @@ def expand(steps: list[dict], lookup, factor: float = 1.0, _stack: tuple = ()) -
     return out
 
 
+def playable(steps: list[dict], lookup) -> list[dict]:
+    """expand() for playing: every resulting step gets "src", the index of the
+    top-level step it came from (so the editor can show where playback is)."""
+    out: list[dict] = []
+    for index, step in enumerate(steps):
+        for s in expand([step], lookup):
+            s["src"] = index
+            out.append(s)
+        if len(out) > MAX_EXPANDED_STEPS:
+            raise MacroError("This macro expands to too many steps. Lower the repeat counts of its “Run macro” steps.")
+    return out
+
+
 def build_steps(events: list[tuple], start: float, record_path: bool = True, cut_at: float | None = None) -> list[dict]:
     """Turn raw (t, kind, ...) recorder events into macro steps.
 

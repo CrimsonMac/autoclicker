@@ -12,11 +12,13 @@ from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from . import APP_ID, APP_NAME, config
 from .core.engine import Engine
 from .core import profile
+from .core.actions import parse_profile_action, profile_action
 from .core.macro import MacroError, MacroStore, build_steps
 from .paths import RES_DIR
 from .platform import backend
 from .core import update
 from .ui.picker import Picker
+from .ui.profile_hotkeys import ProfileHotkeysDialog
 from .ui.theme import STYLE
 from .ui.updater import Updater
 from .ui.window import MainWindow
@@ -62,6 +64,8 @@ class Controller(QObject):
         self.hid_for_run = False
         self.run_opts: dict = profile.run_settings(None)
         self._pick_callback = None
+        self._hotkey_dialog: ProfileHotkeysDialog | None = None
+        self.run_macro_id: str | None = None
 
         self.win = MainWindow(self.store)
         self.win.setWindowIcon(app.windowIcon())
@@ -92,6 +96,9 @@ class Controller(QObject):
         w.settings.hotkey_changed.connect(self._set_hotkey)
         w.settings.grant_requested.connect(self.grant_access)
         w.settings.check_updates_requested.connect(lambda: self.updater.check(manual=True))
+        w.settings.profile_hotkeys_requested.connect(self.edit_profile_hotkeys)
+        w.clicker.list_changed.connect(self._sync_profile_hotkeys)
+        w.macros.list_changed.connect(self._sync_profile_hotkeys)
         for edit in w.settings.hotkeys.values():
             edit._on_focus = self.hotkeys.block
         w.primary_clicked.connect(self._primary)
@@ -109,6 +116,7 @@ class Controller(QObject):
         app.applicationStateChanged.connect(self._app_state)
 
         self._make_tray()
+        self._sync_profile_hotkeys()
         self.hotkeys.register()
         w.set_page(self.cfg.get("page", "clicker"))
         self.refresh_access()
@@ -188,9 +196,55 @@ class Controller(QObject):
         self.update_status()
 
     def _set_hotkey(self, name: str, key: int):
+        if key == self.hotkeys.keys.get(name, 0):
+            return
+        if key and any(k == key for n, k in self.hotkeys.keys.items() if n != name):
+            parent = self._hotkey_dialog or self.win
+            QMessageBox.warning(parent, "Hotkey taken", "Another Autoclicker hotkey already uses that key. Pick a different one.")
+            self._hotkeys_changed()  # put the boxes back to the keys in use
+            return
         actual = self.hotkeys.set_key(name, key)
         if key and actual != key:
-            QMessageBox.warning(self.win, "Hotkey taken", "That key is already used by another shortcut. Pick a different one.")
+            parent = self._hotkey_dialog or self.win
+            QMessageBox.warning(parent, "Hotkey taken", "That key is already used by another shortcut. Pick a different one.")
+
+    # --- profile hotkeys -----------------------------------------------
+    def _sync_profile_hotkeys(self):
+        """Tell the hotkey backend which profiles exist, so each can have a key."""
+        extra = {profile_action("clicker", p["id"]): f"Start clicker profile “{p['name']}”" for p in self.win.clicker.profiles}
+        extra.update({profile_action("macro", m.id): f"Play macro “{m.name}”" for m in self.win.macros.macros})
+        self.hotkeys.set_actions(extra)
+
+    def edit_profile_hotkeys(self):
+        if self._hotkey_dialog is not None:
+            self._hotkey_dialog.raise_()
+            self._hotkey_dialog.activateWindow()
+            return
+        dlg = ProfileHotkeysDialog(
+            [(p["id"], p["name"]) for p in self.win.clicker.profiles],
+            [(m.id, m.name) for m in self.win.macros.macros],
+            self.hotkeys.keys, self.hotkeys.block, self.win,
+        )
+        dlg.hotkey_changed.connect(self._set_hotkey)
+        self._hotkey_dialog = dlg
+        try:
+            dlg.exec()
+        finally:
+            self._hotkey_dialog = None
+            self.hotkeys.block(False)
+
+    def run_profile(self, kind: str, profile_id: str):
+        """A profile hotkey: start that profile, or stop whatever is running."""
+        if self.engine.running:
+            self.engine.stop()
+            return
+        if self.recorder.active or self.rec_arming or self.picker.active:
+            return
+        if kind == "clicker":
+            if self.win.clicker.select(profile_id) is not None:
+                self.toggle_clicker()
+        elif self.win.macros.select(profile_id) is not None:
+            self.toggle_macro()
 
     def _skip_version(self, tag: str):
         self.cfg["skip_version"] = tag
@@ -202,6 +256,8 @@ class Controller(QObject):
 
     def _hotkeys_changed(self):
         self.win.settings.set_hotkeys(self.hotkeys.keys)
+        if self._hotkey_dialog is not None:
+            self._hotkey_dialog.set_keys(self.hotkeys.keys)
         self.refresh_access()
         self.update_status()
 
@@ -269,6 +325,8 @@ class Controller(QObject):
             self.toggle_macro()
         elif action == "toggle-record":
             self.toggle_record()
+        elif parse_profile_action(action):
+            self.run_profile(*parse_profile_action(action))
 
     def _record_delay(self, from_ui: bool) -> int:
         """Recording uses the global button delay, and starts at once from the hotkey."""
@@ -334,6 +392,7 @@ class Controller(QObject):
         self.run_end = (rt.get("h", 0) * 3600 + rt.get("m", 0) * 60 + rt.get("s", 0)) or None
         if self.engine.start_macro(steps, pb, profile.start_delay(self.cfg["behaviour"], opts, from_ui)):
             self.run_opts = opts
+            self.run_macro_id = m.id
             self._hide_for_run(from_ui, opts)
         self.update_status()
 
@@ -351,9 +410,13 @@ class Controller(QObject):
 
     def _on_progress(self, info: dict):
         self.run_info.update(info)
+        if self.run_macro_id is not None and "src" in info:
+            self.win.macros.highlight(self.run_macro_id, info["src"])
 
     def _on_finished(self, mode: str, reason: str):
         self.counting_down = 0
+        self.run_macro_id = None
+        self.win.macros.highlight(None, None)
         self._tick.stop()
         self.inhibitor.release()
         elapsed = time.monotonic() - self.run_started if self.run_started else 0

@@ -64,3 +64,14 @@ class RunSettings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProfileHotkeys(unittest.TestCase):
+    def test_action_names(self):
+        from autoclicker.core.actions import parse_profile_action, profile_action
+
+        self.assertEqual(profile_action("clicker", "abc"), "run-clicker:abc")
+        self.assertEqual(parse_profile_action("run-clicker:abc"), ("clicker", "abc"))
+        self.assertEqual(parse_profile_action("run-macro:x1"), ("macro", "x1"))
+        self.assertIsNone(parse_profile_action("toggle-clicker"))
+        self.assertIsNone(parse_profile_action("run-macro:"))

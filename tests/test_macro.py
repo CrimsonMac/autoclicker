@@ -157,5 +157,21 @@ class Store(unittest.TestCase):
         self.assertEqual(unique_name([], "Macro"), "Macro")
 
 
+class PlaybackPosition(unittest.TestCase):
+    def test_src_points_at_top_level_steps(self):
+        from autoclicker.core.macro import Macro, playable
+
+        sub = Macro("Sub", [{"type": "tap", "delay": 10, "code": 30}, {"type": "wait", "delay": 5}])
+        steps = [
+            {"type": "click", "delay": 0, "button": "left", "count": 1},
+            {"type": "macro", "delay": 100, "id": sub.id, "repeat": 2, "speed": 1.0},
+            {"type": "wait", "delay": 50},
+        ]
+        out = playable(steps, {sub.id: sub}.get)
+        self.assertEqual([s["src"] for s in out], [0, 1, 1, 1, 1, 2])
+        self.assertEqual(out[1]["delay"], 110)
+        self.assertNotIn("src", sub.steps[0])  # the macro itself isn't changed
+
+
 if __name__ == "__main__":
     unittest.main()

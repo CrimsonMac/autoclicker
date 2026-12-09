@@ -129,6 +129,7 @@ class Engine(QObject):
 
         loop = 0
         sched = start
+        last_src = None
         while True:
             for index, step in enumerate(steps):
                 delay = float(step.get("delay", 0)) / 1000
@@ -144,8 +145,10 @@ class Engine(QObject):
                 if not self._sleep_until(sched):
                     return "stopped"
                 self._exec(step)
-                if step["type"] != "move":
-                    self.progress.emit({"loop": loop + 1, "step": index + 1})
+                src = step.get("src")
+                if step["type"] != "move" or src != last_src:  # mouse paths: once per row
+                    last_src = src
+                    self.progress.emit({"loop": loop + 1, "step": index + 1, "src": src})
             loop += 1
             self.progress.emit({"loop": loop, "step": len(steps)})
             if repeat and loop >= repeat:

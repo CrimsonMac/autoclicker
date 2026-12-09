@@ -1,6 +1,7 @@
 import copy
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -21,8 +22,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..core.macro import Macro, MacroError, MacroStore, expand, fmt_ms, group_rows, unique_name, uses
+from ..core.macro import Macro, MacroError, MacroStore, fmt_ms, group_rows, playable, unique_name, uses
 from .run_settings import RunSettingsCard
+from .theme import ACCENT
 from .widgets import Card, KeyCapture, TimeFields, dspin, label, row, spin
 
 
@@ -99,6 +101,7 @@ class KeyDialog(QDialog):
 class MacroPage(QWidget):
     changed = pyqtSignal()              # current macro edited -> save
     selected = pyqtSignal(str)          # current macro name
+    list_changed = pyqtSignal()         # macros added, renamed or deleted
     record_clicked = pyqtSignal()
     pick_requested = pyqtSignal(object)  # callback(x, y)
 
@@ -107,6 +110,7 @@ class MacroPage(QWidget):
         self.setObjectName("page")
         self.store = store
         self.macros: list[Macro] = []
+        self._playing: tuple | None = None  # (macro id, top-level step index) being played
         self.on_key_capture = None  # set by the window (blocks global shortcuts)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -246,13 +250,47 @@ class MacroPage(QWidget):
         self.combo.setCurrentIndex(idx)
         self.combo.blockSignals(False)
         self._on_select(idx)
+        self.list_changed.emit()
+
+    def select(self, macro_id: str) -> Macro | None:
+        """Make the macro with this id the current one."""
+        idx = next((i for i, m in enumerate(self.macros) if m.id == macro_id), -1)
+        if idx >= 0 and idx != self.combo.currentIndex():
+            self.combo.setCurrentIndex(idx)
+        return self.macros[idx] if idx >= 0 else None
 
     def lookup(self, macro_id) -> Macro | None:
         return next((m for m in self.macros if m.id == macro_id), None)
 
     def playable_steps(self, macro: Macro) -> list[dict]:
         """The macro's steps with "Run macro" steps expanded. Raises MacroError."""
-        return expand(macro.steps, self.lookup)
+        return playable(macro.steps, self.lookup)
+
+    # --- playback position ---------------------------------------------
+    def highlight(self, macro_id: str | None, src: int | None) -> None:
+        """Mark the row being played (None clears it)."""
+        self._playing = (macro_id, src) if macro_id is not None and src is not None else None
+        self._paint_playing()
+
+    def _paint_playing(self) -> None:
+        m = self.current()
+        playing = self._playing if self._playing and m and self._playing[0] == m.id else None
+        on = QColor(ACCENT)
+        on.setAlpha(70)
+        current = None
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            first, last = item.data(0, Qt.ItemDataRole.UserRole)
+            hit = playing is not None and first <= playing[1] <= last
+            if hit:
+                current = item
+            if hit or item.data(1, Qt.ItemDataRole.UserRole):
+                brush = QBrush(on) if hit else QBrush()
+                for col in range(3):
+                    item.setBackground(col, brush)
+                item.setData(1, Qt.ItemDataRole.UserRole, hit)
+        if current is not None:
+            self.tree.scrollToItem(current, QAbstractItemView.ScrollHint.EnsureVisible)
 
     def current(self) -> Macro | None:
         idx = self.combo.currentIndex()
@@ -343,6 +381,7 @@ class MacroPage(QWidget):
             item.setForeground(0, Qt.GlobalColor.gray)
             items.append(item)
         self.tree.addTopLevelItems(items)
+        self._paint_playing()
         try:
             per_run = fmt_ms(round(sum(s["delay"] for s in self.playable_steps(m))))
         except MacroError:

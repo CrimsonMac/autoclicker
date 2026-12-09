@@ -56,8 +56,11 @@ class Hotkeys(QObject):
         super().__init__(parent)
         saved = saved or {}
         self.keys: dict[str, int] = {name: int(saved.get(name, default.value)) for name, (_, default) in ACTIONS.items()}
+        self._saved = dict(saved)
         self._ids = {name: i + 1 for i, name in enumerate(ACTIONS)}
         self._names = {i: name for name, i in self._ids.items()}
+        self._next_id = len(self._ids) + 1
+        self.extra: dict[str, str] = {}  # profile hotkeys: action name -> title
         self._save = save
         self._queue: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
@@ -134,6 +137,30 @@ class Hotkeys(QObject):
         self.changed.emit()
         return self.available
 
+    def set_actions(self, extra: dict[str, str]) -> None:
+        """Set the profile hotkeys that exist (name -> title). Removed ones are forgotten."""
+        if extra == self.extra:
+            return
+        removed = [n for n in self.extra if n not in extra]
+        added = [n for n in extra if n not in self.extra]
+        self.extra = dict(extra)
+        for name in removed:
+            self.keys[name] = 0
+            self._call(lambda n=name: self._bind(n))  # unregisters it
+            self._names.pop(self._ids.pop(name), None)
+            self.keys.pop(name, None)
+            self._saved.pop(name, None)
+        for name in added:
+            self._ids[name] = self._next_id
+            self._names[self._next_id] = name
+            self._next_id += 1
+            self.keys[name] = int(self._saved.get(name, 0))
+            if self.keys[name] and self._tid and not self._call(lambda n=name: self._bind(n)):
+                self.keys[name] = 0
+        if removed and self._save:
+            self._save(dict(self.keys))
+        self.changed.emit()
+
     def unregister(self) -> None:
         if self._tid:
             w.user32.PostThreadMessageW(self._tid, w.WM_QUIT, 0, 0)
@@ -147,6 +174,7 @@ class Hotkeys(QObject):
         if not self._call(lambda: self._bind(name)):
             self.keys[name] = old
             self._call(lambda: self._bind(name))
+        self._saved[name] = self.keys[name]
         if self._save:
             self._save(dict(self.keys))
         self.changed.emit()

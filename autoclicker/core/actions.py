@@ -12,6 +12,22 @@ ACTIONS = {
 }
 
 
+# Hotkeys that start one profile: "run-clicker:<profile id>" and "run-macro:<macro id>".
+PROFILE_PREFIXES = ("run-clicker:", "run-macro:")
+
+
+def profile_action(kind: str, profile_id: str) -> str:
+    return f"run-{kind}:{profile_id}"
+
+
+def parse_profile_action(name: str):
+    """("clicker" | "macro", id) for a profile hotkey, else None."""
+    for prefix in PROFILE_PREFIXES:
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return prefix[4:-1], name[len(prefix):]
+    return None
+
+
 def key_text(key: int) -> str:
     return QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText) if key else ""
 

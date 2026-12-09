@@ -68,6 +68,7 @@ class SettingsPage(QWidget):
     hotkey_changed = pyqtSignal(str, int)
     grant_requested = pyqtSignal()
     check_updates_requested = pyqtSignal()
+    profile_hotkeys_requested = pyqtSignal()
 
     def __init__(self, block_shortcuts=None, parent=None):
         super().__init__(parent)
@@ -84,6 +85,13 @@ class SettingsPage(QWidget):
             edit.committed.connect(lambda key, n=name: self.hotkey_changed.emit(n, key))
             self.hotkeys[name] = edit
             card.body.addLayout(row(title.replace(" / ", "/"), edit, caption_width=190))
+        lay.addWidget(card)
+
+        card = Card("Profile hotkeys")
+        self.profile_hotkeys = QPushButton("Set up…")
+        self.profile_hotkeys.setToolTip("Give each clicker profile and macro its own key that starts it from anywhere.")
+        self.profile_hotkeys.clicked.connect(self.profile_hotkeys_requested)
+        card.header.addWidget(self.profile_hotkeys)
         lay.addWidget(card)
 
         card = Card("Global delays")

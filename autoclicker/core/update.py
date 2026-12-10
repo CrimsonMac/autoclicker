@@ -219,7 +219,11 @@ def restart() -> None:
     args = [a for a in sys.argv[1:] if a not in ("--updated", "--hidden")] + ["--updated"]
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, *args]
-        env = None
+        # Without this, a onefile build started from itself (same exe path) counts as
+        # a helper of this process: it would reuse this process's unpacked files (the
+        # old version) and keep them in use, so they can't be removed when this one
+        # exits ("Failed to remove temporary directory").
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
     else:
         root = app_root()
         cmd = [sys.executable, "-m", "autoclicker", *args]

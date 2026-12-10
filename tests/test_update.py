@@ -128,6 +128,18 @@ class Install(unittest.TestCase):
             self.assertFalse(Path(tmp, "evil.py").exists())
 
 
+class Restart(unittest.TestCase):
+    def test_frozen_restart_unpacks_itself_again(self):
+        with mock.patch.object(update.sys, "frozen", True, create=True), \
+                mock.patch.object(update.sys, "argv", ["Autoclicker.exe", "--hidden"]), \
+                mock.patch.object(update.subprocess, "Popen") as popen:
+            update.restart()
+        cmd = popen.call_args.args[0]
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual(cmd[1:], ["--updated"])
+        self.assertEqual(env.get("PYINSTALLER_RESET_ENVIRONMENT"), "1")
+
+
 class WhatsNew(unittest.TestCase):
     def test_section(self):
         from autoclicker.ui.updater import whats_new
